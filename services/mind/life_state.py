@@ -21,10 +21,13 @@ REASONS = {
 }
 
 
+def day_period(now):
+    return 'night' if now.hour < 6 else 'morning' if now.hour < 12 else 'afternoon' if now.hour < 18 else 'evening'
+
+
 def context_key(live, now):
-    period = 'night' if now.hour < 6 else 'morning' if now.hour < 12 else 'afternoon' if now.hour < 18 else 'evening'
     # Categories/modes only: no window titles, paths, questions or answer text.
-    values = [str(live.get('activity', 'unknown')), str(live.get('mode_name', 'normal')), period]
+    values = [str(live.get('activity', 'unknown')), str(live.get('mode_name', 'normal')), day_period(now)]
     return '|'.join(re.sub(r'[^a-z0-9 _-]', '', v.casefold())[:40] for v in values)
 
 

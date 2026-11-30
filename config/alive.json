@@ -1,0 +1,25 @@
+{
+  "_comments": {
+    "sensors": "Opt in per sensor. Existing activity, task, message and stress signals contribute metadata only. Typing is a producer hook.",
+    "policy.daily_limit": "Daily cap for moments. Existing unsolicited lines count and the shared hard ceiling still applies.",
+    "policy.cooldown_seconds": "Minimum seconds between admitted moments with the same cooldown key.",
+    "policy.quiet_hours": "Local 24-hour time. The interval may cross midnight. Set to null to use existing quiet settings only.",
+    "owner.signal_ttl_seconds": "Maximum age of a signal used in the current owner snapshot.",
+    "demo.enabled": "Enable the local Island demo. No sensors are needed.",
+    "demo.interval_minutes": "Minutes between demo proposals. A fraction such as 0.25 is useful for a quick test."
+  },
+  "sensors": {
+    "activity": false,
+    "affect": false,
+    "owner_message": false,
+    "task": false,
+    "typing": false
+  },
+  "policy": {
+    "daily_limit": 3,
+    "cooldown_seconds": 600,
+    "quiet_hours": {"start": "22:00", "end": "07:00"}
+  },
+  "owner": {"signal_ttl_seconds": 900},
+  "demo": {"enabled": false, "interval_minutes": 5}
+}

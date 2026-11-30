@@ -5,9 +5,11 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
 import time
 from datetime import date, datetime, timedelta
 
+from core.alive_events import EventName, OwnerMessage, OwnerSignal
 from core.logger import logger
 from services import settings_store
 from services.event_bus import event_bus
@@ -193,6 +195,12 @@ def note_owner(text, now=None):
             else "correction" if _CORRECTION.match(clean) else None)
     if kind:
         record(kind, now)
+    try:
+        event_bus.publish(EventName.OWNER_MESSAGE, OwnerMessage(len(text)))
+        if kind == "owner_stressed":
+            event_bus.publish(EventName.OWNER_SIGNAL, OwnerSignal("stress", 1))
+    except (OSError, sqlite3.Error) as error:
+        logger.debug("Local owner signal unavailable (%s)", type(error).__name__)
     return kind
 
 

@@ -1,11 +1,11 @@
 """Durable admission and source receipts for optional, unsolicited lines."""
 
-from contextlib import contextmanager
-from contextvars import ContextVar
-from datetime import datetime, timedelta
 import hashlib
 import json
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime
 
 from core.logger import logger
 from services.mind.cognition import cognition, redact
@@ -15,7 +15,7 @@ IGNORE_AFTER = 45 * 60
 delivery_id = ContextVar('friday_unsolicited_speech_id', default=None)
 
 
-def current(now, *, input_observed=False):
+def current(now, *, input_observed=False, include_mood=True):
     from services.activity.categories import categorize
     from services.activity.log import activity_log, idle_seconds
     from services.automation import modes
@@ -40,7 +40,7 @@ def current(now, *, input_observed=False):
     )
     category = categorize('app', activity_log.app, None, activity_log.title, None) if activity_log.app else 'unknown'
     context = life_state.context_key({'activity': category, 'mode_name': mode.get('name', 'normal')}, now)
-    mood, _ = state.persona(now, tone=emotion.snapshot(now, daily_rhythm=daily))
+    mood = state.persona(now, tone=emotion.snapshot(now, daily_rhythm=daily))[0] if include_mood else 'not assessed'
     return context, mood, next((reason for blocked, reason in blocks if blocked), '')
 
 
@@ -60,6 +60,12 @@ class SpeechBudget:
             db.execute('CREATE INDEX IF NOT EXISTS speech_source ON speech_decisions(source,charged)')
             yield db
 
+    @contextmanager
+    def admission(self):
+        with self._db() as db:
+            db.execute('BEGIN IMMEDIATE')
+            yield db
+
     @staticmethod
     def _remember(db, row, reaction, at):
         if row['context']:
@@ -68,12 +74,49 @@ class SpeechBudget:
                        "WHERE life_reactions.reaction='ignored' AND excluded.reaction!='ignored'",
                        (f"speech:{row['id']}", row['context'], reaction, at))
 
-    def decide(self, now, kind, text, *, reason, evidence=None, blocked='', source=None, public=True, context=None,
-               input_observed=False):
+    def availability(self, db, now, context, *, daily_limit=None):
+        """Inspect the shared budget inside the transaction that can reserve a line."""
         from services.mind.life_state import HISTORY_SECONDS, LifeState
+        stamp, day = now.timestamp(), now.date().isoformat()
+        for row in db.execute("SELECT s.id,s.context,s.at FROM speech_decisions s LEFT JOIN life_reactions r "
+                              "ON r.source='speech:'||s.id WHERE s.decision='submitted' AND s.context!='' "
+                              "AND s.at BETWEEN ? AND ? AND r.id IS NULL",
+                              (stamp - HISTORY_SECONDS, stamp - IGNORE_AFTER)):
+            self._remember(db, row, 'ignored', row['at'])
+        db.execute('DELETE FROM life_reactions WHERE at<?', (stamp - HISTORY_SECONDS,))
+        engagement = LifeState(self.store).engagement(context, now, db=db)
+        alpha, beta = engagement['alpha'], engagement['beta']
+        welcome = alpha / (alpha + beta)
+        limit = DAILY_LIMIT if welcome >= .4 else min(DAILY_LIMIT, 2 if welcome >= .25 else 1)
+        used = db.execute('SELECT COUNT(*) FROM speech_decisions WHERE day=? AND charged=1', (day,)).fetchone()[0]
+        block = ('hard daily limit' if used >= DAILY_LIMIT else
+                 'configured daily limit' if daily_limit is not None and used >= daily_limit else
+                 'learned daily limit' if used >= limit else
+                 'learned cooldown' if engagement['cooldown_until'] > stamp else '')
+        if daily_limit is not None:
+            limit = min(limit, daily_limit)
+        return dict(used=used, limit=limit, hard_limit=DAILY_LIMIT, alpha=alpha, beta=beta, budget_reason=block)
+
+    def reserve(self, db, now, kind, text, *, context, mood, availability, reason, evidence=None,
+                blocked='', source=None, public=True):
+        """Write an admission receipt using the caller's immediate SQLite transaction."""
         from services.mind.reviews import _clean
 
         stamp, day = now.timestamp(), now.date().isoformat()
+        repeats = source and db.execute('SELECT 1 FROM speech_decisions WHERE source=? AND charged=1', (source,)).fetchone()
+        block = blocked or ('already offered' if repeats else '') or availability['budget_reason']
+        cause = dict(availability, reason=redact(reason)[:500] if public else f'Local {kind.replace("_", " ")} event.',
+                     evidence=_clean(evidence or {}), mood=mood, budget_reason=block or 'Within speaking budget')
+        ident = db.execute('INSERT INTO speech_decisions(at,day,kind,source,context,digest,cause,decision,charged) '
+                           'VALUES(?,?,?,?,?,?,?,?,?)', (stamp, day, kind, source, context, digest(text),
+                           json.dumps(cause, default=str), 'blocked' if block else 'reserved', int(not block))).lastrowid
+        db.execute('DELETE FROM speech_decisions WHERE charged=0 AND at<?', (stamp - 30 * 86400,))
+        logger.info('Speaking decision %s (%s): %s. Daily usage %s/%s, hard ceiling %s.',
+                    ident, kind, cause['budget_reason'], cause['used'], cause['limit'], DAILY_LIMIT)
+        return None if block else ident
+
+    def decide(self, now, kind, text, *, reason, evidence=None, blocked='', source=None, public=True, context=None,
+               input_observed=False):
         try:
             try:
                 situation, mood, guard = current(now, input_observed=input_observed)
@@ -81,33 +124,10 @@ class SpeechBudget:
                 logger.debug('Speaking state unavailable (%s)', type(error).__name__)
                 situation, mood, guard = 'unknown|normal|unknown', 'unavailable', 'current state unavailable'
             situation = context or situation
-            with self._db() as db:
-                db.execute('BEGIN IMMEDIATE')
-                for row in db.execute("SELECT s.id,s.context,s.at FROM speech_decisions s LEFT JOIN life_reactions r "
-                                     "ON r.source='speech:'||s.id WHERE s.decision='submitted' AND s.context!='' "
-                                     "AND s.at BETWEEN ? AND ? AND r.id IS NULL",
-                                     (stamp - HISTORY_SECONDS, stamp - IGNORE_AFTER)):
-                    self._remember(db, row, 'ignored', row['at'])
-                db.execute('DELETE FROM life_reactions WHERE at<?', (stamp - HISTORY_SECONDS,))
-                engagement = LifeState(self.store).engagement(situation, now, db=db)
-                alpha, beta = engagement['alpha'], engagement['beta']
-                welcome = alpha / (alpha + beta)
-                limit = DAILY_LIMIT if welcome >= .4 else min(DAILY_LIMIT, 2 if welcome >= .25 else 1)
-                used = db.execute('SELECT COUNT(*) FROM speech_decisions WHERE day=? AND charged=1', (day,)).fetchone()[0]
-                repeats = source and db.execute('SELECT 1 FROM speech_decisions WHERE source=? AND charged=1', (source,)).fetchone()
-                block = (guard or blocked or ('already offered' if repeats else '') or
-                         ('hard daily limit' if used >= DAILY_LIMIT else 'learned daily limit' if used >= limit else '') or
-                         ('learned cooldown' if engagement['cooldown_until'] > stamp else ''))
-                cause = dict(reason=redact(reason)[:500] if public else f'Local {kind.replace("_", " ")} event.',
-                             evidence=_clean(evidence or {}), mood=mood, budget_reason=block or 'Within speaking budget',
-                             used=used, limit=limit, hard_limit=DAILY_LIMIT, alpha=alpha, beta=beta)
-                ident = db.execute('INSERT INTO speech_decisions(at,day,kind,source,context,digest,cause,decision,charged) '
-                                   'VALUES(?,?,?,?,?,?,?,?,?)', (stamp, day, kind, source, situation, digest(text),
-                                   json.dumps(cause, default=str), 'blocked' if block else 'reserved', int(not block))).lastrowid
-                db.execute('DELETE FROM speech_decisions WHERE charged=0 AND at<?', (stamp - 30 * 86400,))
-            logger.info('Speaking decision %s (%s): %s. Daily usage %s/%s, hard ceiling %s.',
-                        ident, kind, cause['budget_reason'], used, limit, DAILY_LIMIT)
-            return None if block else ident
+            with self.admission() as db:
+                availability = self.availability(db, now, situation)
+                return self.reserve(db, now, kind, text, context=situation, mood=mood, availability=availability,
+                                    reason=reason, evidence=evidence, blocked=guard or blocked, source=source, public=public)
         except (OSError, ValueError, sqlite3.Error) as error:
             logger.warning('Speaking decision withheld because the receipt is unavailable (%s)', type(error).__name__)
             return None
@@ -117,10 +137,14 @@ class SpeechBudget:
             return
         try:
             with self._db() as db:
-                db.execute("UPDATE speech_decisions SET decision=? WHERE id=? AND decision='reserved'",
-                           ('submitted' if accepted is True else 'failed' if accepted is False else 'attempted', ident))
+                self.finish_in(db, ident, accepted)
         except (OSError, sqlite3.Error) as error:
             logger.warning('Speaking delivery receipt unavailable (%s)', type(error).__name__)
+
+    @staticmethod
+    def finish_in(db, ident, accepted):
+        db.execute("UPDATE speech_decisions SET decision=? WHERE id=? AND decision='reserved'",
+                   ('submitted' if accepted is True else 'failed' if accepted is False else 'attempted', ident))
 
     def note_text(self, text):
         """Bind the text accepted by a transport which expands a private notice."""

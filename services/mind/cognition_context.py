@@ -28,7 +28,7 @@ def operational_state():
             'configured_language_provider': config.ACTIVE_PROVIDER}
 
 
-def live_state() -> dict:
+def live_state(*, now=None, include_mood=True) -> dict:
     from services.activity.log import activity_log, idle_seconds
     from services.activity.categories import categorize
     from services.automation import modes
@@ -40,9 +40,9 @@ def live_state() -> dict:
     try:
         supplied = _present_inputs.get()
         if supplied is None:
-            now = datetime.now()
+            now = datetime.now() if now is None else now
             moment = {'idle': idle_seconds(), 'mode': modes.active() or {},
-                      'preferences': talk.load(), 'mood': state.persona(now, legacy=True)[0]}
+                      'preferences': talk.load(), 'mood': state.persona(now, legacy=True)[0] if include_mood else None}
         else:
             now, moment = supplied
         pending = moment['preferences'].get("pending")

@@ -1,8 +1,15 @@
 """Authenticated Island requests reuse the full FRIDAY runtime and its policies."""
 from contextlib import contextmanager
 import asyncio
+import logging
 import secrets
 import time
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from services.mind.moments import MomentPolicy
+
+logger = logging.getLogger(__name__)
 
 
 def presence_summary():
@@ -30,10 +37,15 @@ def local_turn():
 
 
 class FridayRuntime:
-    def __init__(self):
+    def __init__(self, *, moments: 'MomentPolicy | None' = None):
         self.command_lock = asyncio.Lock()
         self.keyboards = {}
         self.epoch = secrets.token_hex(12)
+        self.moments = moments
+        self.demo = None
+        if moments is not None and moments.settings.demo.enabled:
+            from services.mind.moments import Demo
+            self.demo = Demo(moments)
 
     def pending(self):
         from services.automation.intent import is_awaiting_confirmation
@@ -180,13 +192,21 @@ class FridayRuntime:
                         'planning': computer_agent._busy,
                         'awaiting': bool(session and session.pending and session.expires > time.monotonic()),
                         'steps': session.steps if session else 0}
+            presence = await asyncio.to_thread(presence_summary)
+            # The first frame establishes a cursor, so a new connection can see the next notice.
+            if self.demo is not None and since is not None:
+                try:
+                    await asyncio.to_thread(self.demo.tick)
+                except Exception as error:
+                    logger.warning('Island moment demo unavailable (%s)', type(error).__name__)
+            display = snapshot(since, now=self.moments.store.clock.now().timestamp() if self.moments else None)
             return {'backend': True, 'epoch': self.epoch,
                     'display_suppressed': await asyncio.to_thread(suppressed),
                     'computer': computer,
-                    'presence': await asyncio.to_thread(presence_summary),
+                    'presence': presence,
                     'body': await body.body(since=body_state.last_id()), 'system': (await asyncio.to_thread(system.get_runtime_status)).model_dump(),
                     'desktop': desktop.snapshot(), 'automation': automation,
-                    'provider': config.ACTIVE_PROVIDER, **snapshot(since)}
+                    'provider': config.ACTIVE_PROVIDER, **display}
 
     async def history(self):
         from interfaces.api.routes.chat import get_history

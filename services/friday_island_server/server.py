@@ -5,6 +5,7 @@ import asyncio
 import hmac
 import json
 import logging
+import sqlite3
 import time
 from collections import deque
 from pathlib import Path
@@ -75,7 +76,7 @@ class Bridge:
                 listen(ws, False)
 
     async def _updates(self, ws: ServerConnection, token):
-        cursor, epoch = None, None
+        cursor = None
         next_schedule, previous_schedule = 0, None
         while True:
             config = await asyncio.to_thread(load_config, self.path)
@@ -90,9 +91,11 @@ class Bridge:
                 next_schedule = time.monotonic() + 5
             if self.runtime:
                 state = await self.runtime.snapshot(cursor)
-                cursor, epoch = state['last'], state['epoch']
                 await self.send(ws, 'runtime_state', **state)
-                from .events import take_private
+                from .events import cursor_ready, take_private
+                if cursor is None:
+                    cursor_ready(ws)
+                cursor = state['last']
                 for reply in take_private(ws):
                     if not state.get('display_suppressed'):
                         await self.send(ws, 'private_response', **reply)
@@ -306,8 +309,17 @@ async def run_integrated_bridge():
 
 async def _run_integrated_bridge():
     from .runtime import FridayRuntime
+    from services.event_bus import event_bus
     from services.health.watchdog import watchdog
-    bridge = Bridge(runtime=FridayRuntime())
+    from services.mind.moments import island_policy
+
+    try:
+        moments = await asyncio.to_thread(island_policy)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        event_bus.disable_foundation()
+        logger.warning('Offline moments disabled (%s)', type(error).__name__)
+        moments = None
+    bridge = Bridge(runtime=FridayRuntime(moments=moments))
     migrated = False
     while True:
         try:

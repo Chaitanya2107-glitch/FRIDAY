@@ -33,6 +33,10 @@ def remote_off():
     return _request('POST', '/api/v1/remote/off', timeout=15)
 
 
+def toggle_voice_mute() -> bool:
+    return _request('POST', '/api/v1/customization/voice/mute', timeout=3)['muted']
+
+
 class ChatReply(NamedTuple):
     text: str
     awaiting_reply: bool  # FRIDAY asked a yes/no question and is waiting for the answer
@@ -129,7 +133,15 @@ def voice(after_speech: bool = False, speak: bool | None = None) -> dict:
             "after_speech": after_speech}
     if settings.conversation:
         body["barge_in"] = True
+    elif not after_speech:
+        body["monitor_playback"] = True
     return _request("POST", "/api/v1/voice", timeout=MAX_LISTEN_SECONDS + VOICE_EXTRA_SECONDS, json=body)
+
+
+def voice_follow_up(identifier: str) -> dict | None:
+    return _request("POST", "/api/v1/voice/follow-up", timeout=MAX_LISTEN_SECONDS + VOICE_EXTRA_SECONDS,
+                    params={"identifier": identifier}, json={"speak": settings.speak_replies,
+                    "provider": settings.provider, "monitor_playback": True})
 
 
 def wake(session: str) -> dict:

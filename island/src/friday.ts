@@ -1,10 +1,46 @@
-import { Conversation } from './conversation';
+import { Conversation, readComputation } from './conversation';
+import { calculationBody } from './computation-card';
 import { element as el } from './state';
 import type { Connection } from './connection';
-import type { CommandResult, FridayState } from './types';
+import type { ActivityTimeline, CommandResult, FridayState, OddsCard } from './types';
+import { activityTimelineView } from './timeline-card';
 import { call } from './native';
 import { searchCardBody } from './search-card';
 import { DesktopTools } from './desktop-tools';
+import { pluginCard } from './plugin-card';
+import { wrappedCard } from './wrapped-card';
+
+function oddsView(odds: OddsCard) {
+  const root = el('div', 'odds-summary');
+  const parts = [['On time', odds.probability], ['After deadline', odds.after],
+    ['Beyond window', odds.beyond]] as const;
+  const pct = (value: number) => `${Math.round(value * 100)}%`;
+  const bar = el('div', 'odds-bar');
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', parts.map(([name, value]) => `${name} ${pct(value)}`).join(', '));
+  const legend = el('div', 'odds-grid');
+  for (const [name, value] of parts) {
+    const segment = el('span');
+    segment.style.flexGrow = String(value);
+    bar.append(segment);
+    legend.append(el('span', '', `${name} ${pct(value)}`));
+  }
+  legend.setAttribute('aria-hidden', 'true');
+  root.append(bar, legend);
+  const quantiles = el('div', 'odds-grid');
+  for (const [name, at] of [['P10', odds.p10], ['P50', odds.p50], ['P90', odds.p90]]) {
+    const item = el('span'); item.append(el('strong', '', name ?? ''), el('span', '', at ?? 'Beyond window'));
+    quantiles.append(item);
+  }
+  root.append(quantiles, el('p', 'muted', odds.expected
+    ? `Mean finish ${odds.expected}. ${odds.basis}`
+    : `Window ends ${odds.horizon}. ${odds.basis}`));
+  for (const scenario of odds.scenarios) {
+    const points = Math.round(scenario.delta * 100);
+    root.append(el('p', '', `${scenario.label} · ${pct(scenario.probability)} (${points > 0 ? '+' : ''}${points} pp)`));
+  }
+  return root;
+}
 
 export class FridayPanel {
   readonly conversation = new Conversation();
@@ -12,6 +48,11 @@ export class FridayPanel {
   private root = el('section', 'friday-panel');
   private status = el('p', 'friday-status', 'Connecting to FRIDAY…');
   private detail = el('p', 'muted');
+  private timelineHost = el('div');
+  private wrappedHost = el('div', 'wrapped-host');
+  private wagerHost = el('section', 'friday-notice');
+  private wagerSignature = '';
+  private visibleTimeline?: ActivityTimeline;
   private log = el('div', 'friday-transcript');
   private notices = el('div', 'friday-notices');
   private automation = el('div', 'friday-automation');
@@ -30,11 +71,15 @@ export class FridayPanel {
 
   constructor(private connection: () => Connection, private submit: (text: string) => Promise<void>,
               private message: (text: string, bad?: boolean) => void,
-              private reveal: (event: FridayState['events'][number]) => void, private prepare: () => Promise<void>) {
+              private reveal: (event: FridayState['events'][number]) => void, private prepare: () => Promise<void>,
+              private showMoment: (event: unknown) => void) {
     this.tools = new DesktopTools(connection, submit, message);
     this.log.setAttribute('role', 'log'); this.log.setAttribute('aria-label', 'FRIDAY conversation');
     this.log.setAttribute('aria-live', 'polite');
-    this.root.append(this.status, this.detail);
+    this.timelineHost.hidden = true;
+    this.wagerHost.hidden = true;
+    this.wagerHost.setAttribute('aria-label', 'Wagers');
+    this.root.append(this.status, this.detail, this.timelineHost, this.wrappedHost, this.wagerHost);
     const controls = el('div', 'friday-controls');
     for (const [action, label] of [['listen', 'Listen'], ['voice_stop', 'Stop listening'], ['speech_stop', 'Stop speaking'], ['automation_stop', 'Stop tasks'],
       ['wake', 'Hey Friday'], ['conversation', 'Conversation'], ['speech', 'Spoken replies'], ['speak_typed', 'Speak typed replies'],
@@ -53,7 +98,7 @@ export class FridayPanel {
       features.append(this.button(label, () => this.action(action)));
     for (const [text, label] of [['read my notes', 'Notes'], ['list reminders', 'Reminders'], ['show deadlines', 'Deadlines'],
       ['screen awareness status', 'Screen awareness'], ['browser status', 'Browser & research'], ['phone status', 'Phone'],
-      ['brain status', 'Memory & brain'], ['what mode am I in', 'Current mode'],
+      ['brain status', 'Memory & brain'], ['what mode am I in', 'Current mode'], ['reconstruct today', 'Activity timeline'],
       ['resume screen awareness', 'Resume screen awareness'], ['pause screen awareness', 'Pause screen awareness'],
       ['stop screen awareness', 'Stop screen awareness'], ['screen memory', 'Screen memory'],
       ['forget screen memory', 'Forget screen memory'], ['read my clipboard', 'Read clipboard'],
@@ -62,6 +107,12 @@ export class FridayPanel {
       ['mute', 'Mute'], ['unmute', 'Unmute'], ["what's playing", 'Spotify status'], ['connect spotify', 'Connect Spotify'],
       ['disconnect spotify', 'Disconnect Spotify'], ['\\c status', 'Review computer task']] as const)
       features.append(this.button(label, () => this.submit(text)));
+    features.append(this.button('Monthly Wrapped', async () => {
+      const card = wrappedCard((action, value = '') => this.connection().request('runtime_action', { action, value }, 10000),
+        () => this.wrappedHost.replaceChildren());
+      this.wrappedHost.replaceChildren(card);
+      card.scrollIntoView({ block: 'nearest' });
+    }));
     features.append(this.button('Clear display', async () => { this.conversation.clear(); this.paintConversation(); }));
     features.append(this.button('Desktop tools', async () => { this.toolsOpen = !this.toolsOpen; if (this.toolsOpen) this.tools.mount(this.root); else this.tools.close(); }));
     features.append(this.button('Clear saved chat memory', async () => {
@@ -90,7 +141,7 @@ export class FridayPanel {
     return button;
   }
   mount(host: HTMLElement) { host.append(this.root); this.paintConversation(); this.paintState(); }
-  close() { this.computerApproval = false; this.conversation.close(); this.paintConversation(); if (this.toolsOpen) { this.tools.close(); this.toolsOpen = false; } }
+  close() { this.wrappedHost.replaceChildren(); this.computerApproval = false; this.conversation.close(); this.paintConversation(); if (this.toolsOpen) { this.tools.close(); this.toolsOpen = false; } }
   connected(online: boolean) {
     this.online = online;
     if (!online) { this.state = undefined; this.automationSignature = undefined; this.conversation.awaiting = false; this.close(); }
@@ -109,13 +160,15 @@ export class FridayPanel {
       if (this.displayed.has(key)) continue;
       this.displayed.add(key);
       if (this.displayed.size > 160) this.displayed.delete(this.displayed.values().next().value!);
+      if (event.kind === 'moment') { this.showMoment(event); continue; }
       if (event.kind === 'reply_state') {
         this.conversation.awaiting = event.awaiting_reply === true;
         this.reveal(event);
         continue;
       }
       if (!event.transient && event.kind !== 'notification') {
-        if (this.conversation.turns.at(-1)?.content !== event.text) this.conversation.event(event.text, event.kind === 'question');
+        if (this.conversation.turns.at(-1)?.content !== event.text)
+          this.conversation.event(event.text, event.kind === 'question', readComputation(event.computation));
         else if (event.kind === 'question') this.conversation.awaiting = true;
       }
       if (event.kind === 'notification') this.notice(event);
@@ -147,6 +200,15 @@ export class FridayPanel {
   }
   pluginEvent(event: Record<string, unknown>) {
     const payload = event.payload;
+    if (event.topic === 'activity.timeline_updated' && event.plugin_id === 'activity' && payload && typeof payload === 'object') {
+      const { reason, start, end } = payload as Record<string, unknown>;
+      if (reason === 'history cleared') this.conversation.invalidateTimeline();
+      else if (reason === 'range wiped' && typeof start === 'number' && typeof end === 'number' && start < end)
+        this.conversation.invalidateTimeline([start, end]);
+      else return;
+      this.paintConversation();
+      return;
+    }
     if (event.topic === 'briefing.dismissed' && event.plugin_id === 'briefings' && payload && typeof payload === 'object') {
       const id = (payload as Record<string, unknown>).card_id;
       for (const card of this.notices.querySelectorAll<HTMLElement>('[data-plugin="briefings"]')) {
@@ -163,11 +225,18 @@ export class FridayPanel {
       this.conversation.close(); this.paintConversation();
     }
     const card = el('div', 'friday-notice'); card.setAttribute('role', 'status');
-    if (owner === 'smart_clipboard' || owner === 'scenes' || owner === 'briefings') for (const previous of this.notices.querySelectorAll(`[data-plugin="${owner}"]`)) previous.remove();
+    const replaceable = ['smart_clipboard', 'scenes', 'briefings', 'study'].includes(owner);
+    if (replaceable) for (const previous of this.notices.querySelectorAll(`[data-plugin="${owner}"]`)) previous.remove();
     card.dataset.plugin = owner;
     if (owner === 'briefings' && typeof value.card_id === 'string') card.dataset.cardId = value.card_id;
     const body = el('p', '', value.body);
-    card.append(el('strong', '', value.title), body);
+    card.append(el('strong', '', value.title));
+    const computation = pluginCard(event)?.computation;
+    if (computation) {
+      const calculation = el('div', 'computation-card');
+      calculationBody(calculation, computation); card.append(calculation);
+    }
+    card.append(body);
     void searchCardBody(owner, value, path => this.connection().pluginRequest(path)).then(text => {
       if (text !== undefined && card.isConnected) body.textContent = text;
     }).catch(() => { /* The safe filename card remains usable if the plugin was reloaded. */ });
@@ -190,29 +259,53 @@ export class FridayPanel {
     while (this.notices.childElementCount > 3) this.notices.lastElementChild?.remove();
     const ttl = typeof value.ttl_s === 'number' && Number.isFinite(value.ttl_s) ? Math.max(1, Math.min(3600, value.ttl_s)) : 30;
     setTimeout(() => card.remove(), ttl * 1000);
-    if (owner !== 'smart_clipboard' && owner !== 'scenes' && owner !== 'briefings') this.reveal({ id: Number(event.id) || 0, kind: 'notification', text: value.body, title: value.title,
+    if (!replaceable) this.reveal({ id: Number(event.id) || 0, kind: 'notification', text: value.body, title: value.title,
       at: Number(event.at) || Date.now() / 1000, buttons: [] });
   }
   private paintConversation() {
-    const signature = JSON.stringify([this.conversation.turns, this.conversation.privateReply, this.conversation.awaiting, this.computerApproval]);
+    const odds = this.conversation.privateOdds;
+    const timeline = this.conversation.privateTimeline;
+    if (this.visibleTimeline !== timeline) {
+      this.visibleTimeline = timeline;
+      this.timelineHost.hidden = !timeline;
+      this.timelineHost.replaceChildren();
+      if (timeline) this.timelineHost.append(activityTimelineView(timeline, async enabled => {
+        const reply = await this.connection().command(enabled ? 'activity logging on' : 'activity logging off');
+        if (!reply.ok || reply.kind !== 'activity_logging' || reply.logging_enabled === undefined)
+          throw Error(reply.text || 'Unable to change activity logging.');
+        return reply.logging_enabled;
+      }));
+    }
+    const signature = JSON.stringify([this.conversation.turns, this.conversation.privateReply, odds, !!timeline, this.conversation.awaiting, this.computerApproval]);
     if (this.painted === signature) return;
     this.painted = signature;
     this.log.replaceChildren();
     for (const turn of this.conversation.turns) {
       const row = el('div', `friday-turn ${turn.role}`);
-      row.append(el('strong', '', turn.role === 'user' ? 'You' : 'FRIDAY'), el('p', '', turn.content)); this.log.append(row);
+      row.append(el('strong', '', turn.role === 'user' ? 'You' : 'FRIDAY'));
+      if (turn.computation) {
+        const calculation = el('div', 'computation-card');
+        calculationBody(calculation, turn.computation); row.append(calculation);
+      }
+      row.append(el('p', '', turn.content)); this.log.append(row);
     }
-    if (this.conversation.privateReply) {
-      const row = el('div', 'friday-turn private'); row.append(el('strong', '', 'Private · clears when closed'), el('p', '', this.conversation.privateReply)); this.log.append(row);
+    if (this.conversation.privateReply && !timeline) {
+      const row = el('div', 'friday-turn private');
+      row.append(el('strong', '', 'Private · clears when closed'),
+        el('p', '', odds ? this.conversation.privateReply.split('\n', 1)[0] : this.conversation.privateReply));
+      if (odds) row.append(oddsView(odds));
+      this.log.append(row);
       if (this.computerApproval) row.append(this.button('Approve this step', () => this.submit('\\c yes')),
         this.button('Cancel computer task', () => this.submit('\\c no')));
     }
     if (this.conversation.awaiting) this.log.append(el('p', 'friday-pending', 'FRIDAY is waiting for your reply. Type or speak your answer.'));
-    if (!this.log.childElementCount) this.log.append(el('p', 'muted', 'Ask FRIDAY or run any of your usual commands.'));
+    if (!this.log.childElementCount && !timeline) this.log.append(el('p', 'muted', 'Ask FRIDAY or run any of your usual commands.'));
+    this.log.hidden = !!timeline && !this.log.childElementCount;
     this.log.scrollTop = this.log.scrollHeight;
   }
   private paintState() {
     const state = this.state;
+    this.paintWagers(state?.wagers);
     this.status.textContent = !this.online ? 'FRIDAY disconnected' : !state ? 'Bridge connected · checking FRIDAY…'
       : state.body.listening ? 'Listening' : state.body.speaking ? 'Speaking' : state.body.thinking ? 'Thinking' : 'FRIDAY ready';
     this.detail.textContent = state ? `${state.system.mode.name ?? 'Mode unavailable'} · ${state.desktop.provider || state.provider} · Screen: ${state.system.screen_watch.state ?? 'off'}${state.desktop.connected ? '' : ' · Desktop controls unavailable'}` : '';
@@ -235,6 +328,42 @@ export class FridayPanel {
       if (text) {
         this.automation.append(el('strong', '', 'Task progress'), el('p', '', text));
       }
+    }
+  }
+  private paintWagers(value: unknown) {
+    const wager = value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+    const score = (item: unknown): item is number => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0;
+    this.wagerHost.hidden = !wager || !score(wager.me) || !score(wager.friday);
+    const signature = this.wagerHost.hidden ? '' : JSON.stringify(wager);
+    if (signature === this.wagerSignature) return;
+    this.wagerSignature = signature;
+    this.wagerHost.replaceChildren();
+    if (!signature || !wager) return;
+    this.wagerHost.append(el('strong', '', 'Wagers'), el('p', '', `You ${wager.me} · FRIDAY ${wager.friday}`));
+    const streak = wager.streak as Record<string, unknown> | null;
+    if (streak && score(streak.length) && streak.length > 1 && (streak.side === 'me' || streak.side === 'friday'))
+      this.wagerHost.append(el('p', 'muted', `${streak.side === 'me' ? 'Your' : 'FRIDAY’s'} win streak · ${streak.length}`));
+    const open = wager.open as Record<string, unknown> | null;
+    if (open && score(open.id) && open.id > 0 && (open.state === 'offered' || open.state === 'active')
+        && typeof open.terms === 'string' && open.terms.length <= 300 && typeof open.forfeit === 'string' && open.forfeit.length <= 140) {
+      this.wagerHost.append(el('p', '', open.terms));
+      const chance = typeof open.probability === 'number' && open.probability >= 0 && open.probability <= 1
+        ? ` · Estimated chance ${Math.round(open.probability * 100)}%` : '';
+      this.wagerHost.append(el('p', 'muted', `Optional forfeit · ${open.forfeit}${chance}`));
+      if (open.state === 'offered') {
+        const id = String(open.id);
+        this.wagerHost.append(this.button('Bet', () => this.action('wager_accept', id)),
+          this.button('Decline', () => this.action('wager_decline', id)));
+      }
+    }
+    const last = wager.last as Record<string, unknown> | null;
+    if (last && typeof last.reason === 'string' && last.reason.length <= 120) {
+      const result = last.winner === 'me' ? 'You won' : last.winner === 'friday' ? 'FRIDAY won' : last.winner === 'void' ? 'Wager void' : '';
+      if (result) this.wagerHost.append(el('p', 'muted', `${result} · ${last.reason}`));
+    }
+    if (score(wager.collect) && wager.collect > 0) {
+      const id = String(wager.collect);
+      this.wagerHost.append(this.button('Collect forfeit', () => this.action('wager_collect', id)));
     }
   }
   private async action(action: string, value = '') {

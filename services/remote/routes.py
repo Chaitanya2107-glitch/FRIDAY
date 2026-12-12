@@ -10,6 +10,7 @@ from .pairing import device_input
 from .security import Denied
 from .tailscale import loopback
 from .app_shell import asset, response as shell_response
+from .voice import MAX_BODY as MAX_VOICE_BODY, PATH as VOICE_PATH
 
 MAX_BODY = 16384
 AUTH_HEADERS = ('host', 'tailscale-user-login', 'x-device-id', 'x-timestamp', 'x-nonce', 'x-signature')
@@ -92,14 +93,18 @@ class BridgeSecurity:
                 await asyncio.to_thread(service.audit.ready)
                 service.check_epoch_pending(epoch)
                 return await shell_response(shell)(scope, receive, send)
+            voice_upload = scope['path'] == VOICE_PATH and scope['method'] == 'POST'
+            body_limit = MAX_VOICE_BODY if voice_upload else MAX_BODY
             chunks, size = [], 0
             async with asyncio.timeout(10):
                 async for chunk in request.stream():
                     size += len(chunk)
-                    if size > MAX_BODY:
+                    if size > body_limit:
                         raise Denied('body_too_large')
                     chunks.append(chunk)
             raw = b''.join(chunks)
+            chunks.clear()
+            chunk = b''
             try:
                 body = json.loads(raw) if raw else {}
                 if not isinstance(body, dict):
@@ -122,6 +127,8 @@ class BridgeSecurity:
                     device = await asyncio.to_thread(service.pairing.pending_device, identity)
             audit['device'] = device['id']
             await asyncio.to_thread(service.proofs.verify, device, scope['method'], scope['path'], raw, request.headers)
+            if voice_upload:
+                raw = b''  # The signed transport has verified it; only the decoded command needs the clip.
             await asyncio.to_thread(service.audit.ready)
             service.check_epoch_pending(epoch)
             state['remote_auth'] = dict(device=device, body=body, epoch=epoch)
@@ -181,9 +188,16 @@ def create_router(service):
         device, body, epoch = auth['device'], auth['body'], auth['epoch']
         try:
             if operation == 'commands':
+                if body.get('command') == 'voice_command':
+                    raise Denied('command_blocked')
                 entry = service.registry.get(body.get('command'))
                 audit.update(command=body['command'], risk=entry.risk)
                 result = await service.command(device, body, epoch)
+            elif operation == 'voice':
+                from .voice import respond
+
+                audit.update(command='voice_command', risk='safe')
+                result = await respond(service, device, body, epoch, audit)
             elif operation == 'approve':
                 audit.update(command='approval', risk='confirm')
                 result = await service.approve(device, body, epoch)
@@ -289,6 +303,10 @@ def create_router(service):
     @router.post('/commands')
     async def command(request: Request):
         return await handle(request, 'commands')
+
+    @router.post('/voice')
+    async def voice(request: Request):
+        return await handle(request, 'voice')
 
     @router.post('/approve')
     async def approve(request: Request):

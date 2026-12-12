@@ -71,5 +71,6 @@ def publish(kind, text, *, title='FRIDAY', buttons=None, private=False, at=None,
 def snapshot(since=None, *, now=None):
     with _lock:
         stamp = time.time() if now is None else now
-        rows = [] if since is None else [dict(row) for row in _events if row['id'] > since and stamp - row['at'] < 300][:6]
+        rows = [] if since is None else [dict(row) for row in _events if row['id'] > since and stamp - row['at'] < 300
+                                         and (row['kind'] != 'moment' or row['expires_at'] > stamp)][:6]
         return {'last': rows[-1]['id'] if rows else _sequence, 'events': rows}

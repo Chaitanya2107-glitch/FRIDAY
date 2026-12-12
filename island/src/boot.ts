@@ -23,10 +23,7 @@ export class BootAnimation {
       const reduced = this.reduced() || matchMedia('(prefers-reduced-motion: reduce)').matches;
       const ring = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); ring.classList.add('boot-ring');
       ring.innerHTML = '<rect x="1" y="1" width="calc(100% - 2px)" height="calc(100% - 2px)" rx="24" pathLength="100"/>';
-      const caption = document.createElement('span'); caption.className = 'boot-caption';
-      caption.textContent = `Online and ready${this.config().user_name ? `, ${this.config().user_name}` : ''}`;
-      caption.setAttribute('role', 'status');
-      this.surface.append(ring, caption);
+      this.surface.append(ring);
       this.surface.classList.add('booting'); this.surface.classList.toggle('boot-reduced', reduced);
       let timer: ReturnType<typeof setTimeout>;
       const skip = (event: Event) => { event.preventDefault(); event.stopImmediatePropagation(); finish(); };
@@ -34,7 +31,7 @@ export class BootAnimation {
         if (this.finish !== finish) return;
         clearTimeout(timer); this.finish = undefined;
         document.removeEventListener('pointerdown', skip, true); document.removeEventListener('keydown', skip, true);
-        this.surface.classList.remove('booting', 'boot-reduced'); ring.remove(); caption.remove();
+        this.surface.classList.remove('booting', 'boot-reduced'); ring.remove();
         void call('boot_done');
       };
       this.finish = finish;

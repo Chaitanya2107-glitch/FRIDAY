@@ -6,7 +6,10 @@ import threading
 import time
 from uuid import uuid4
 
+from services.computation.engine import EngineResult
+
 from .detectors import populate
+from .maths import explicit_calculation
 from .registry import Registry
 from .windows import Activity, DEFAULT_BLOCKLIST, Hotkey, WindowsClipboard
 
@@ -101,7 +104,7 @@ class SmartClipboard:
     def ttl(self):
         return self.number('card_ttl_seconds', 6, 1, 3600)
 
-    def _show(self, title, body, actions=(), *, automatic=False):
+    def _show(self, title, body, actions=(), *, automatic=False, calculation=None):
         if self.api.stop_event.is_set() or not self.enabled() or not self.allowed():
             return False
         if self.api.stop_event.is_set():
@@ -111,7 +114,12 @@ class SmartClipboard:
             return False
         ttl = self.ttl()
         self.expires = self.clock() + ttl
-        self.api.show_card(title, preview(body), list(actions)[:3], ttl_s=ttl)
+        options = {}
+        if calculation is not None and (card := calculation.card()):
+            options["computation"] = {**card, "latex": card["latex"][:1200], "speech": ""}
+            body = body[:3800]
+        self.api.show_card(title, body if calculation else preview(body),
+                           list(actions)[:3], ttl_s=ttl, **options)
         if new_card:
             self.api.publish('clipboard.action_available', {'action_id': 'run', 'label': title})
         if new_card:
@@ -122,11 +130,14 @@ class SmartClipboard:
     def _actions(self, detector):
         actions = detector.actions
         if detector.name == 'math':
-            wanted = 'solve' if '=' in self.latest else 'evaluate'
+            wanted = self._math_action()
             actions = tuple(a for a in actions if a.name == wanted)
         return [{'id': 'run', 'label': action.label,
                  'payload': {'token': self.token, 'detector': detector.name, 'action': action.name}}
                 for action in actions[:3]]
+
+    def _math_action(self):
+        return 'solve' if '=' in self.latest or explicit_calculation(self.latest) else 'evaluate'
 
     def show(self, *, automatic=False, forced_detector=None):
         if not self.latest:
@@ -202,14 +213,20 @@ class SmartClipboard:
                     self.clear()
                     return reply('Smart clipboard is off. Say clipboard on to enable it.')
                 self._refresh()
-                kind = {'solve clipboard': 'math', 'convert clipboard': 'units', 'clean clipboard link': 'url'}.get(text)
-                if kind:
+                actions = {'solve clipboard': {'math': self._math_action},
+                           'solve it': {'math': self._math_action, 'units': 'convert', 'chem_formula': 'mass',
+                                        'chem_reaction': 'balance', 'lab_table': 'lab'},
+                           'convert clipboard': {'units': 'convert'}, 'clean clipboard link': {'url': 'clean'},
+                           'molar mass clipboard': {'chem_formula': 'mass'},
+                           'balance clipboard': {'chem_formula': 'balance', 'chem_reaction': 'balance'},
+                           'lab mode from clipboard': {'lab_table': 'lab'}}.get(text)
+                if actions:
                     detector, _ = self.registry.classify(self.latest or '')
-                    if not detector or detector.name != kind:
+                    if not detector or detector.name not in actions:
                         return reply('The current clipboard does not match that action.', False, 'no_match')
                     self.expires = self.clock() + self.ttl()
-                    action = 'solve' if kind == 'math' and '=' in self.latest else 'evaluate' if kind == 'math' else 'convert' if kind == 'units' else 'clean'
-                    return self.perform({'token': self.token, 'detector': kind, 'action': action})
+                    action = actions[detector.name]
+                    return self.perform({'token': self.token, 'detector': detector.name, 'action': action() if callable(action) else action})
                 return self.show()
         except Exception:
             return reply('Clipboard action unavailable. Try again.', False, 'clipboard_unavailable')
@@ -248,15 +265,35 @@ class SmartClipboard:
                     if self._refresh():
                         self.show(automatic=True)
                     return reply('Clipboard changed; show its actions again.', False, 'expired')
+                calculation = value if isinstance(value, EngineResult) else None
+                title = 'Clipboard · ' + detector.name.replace('_', ' ').title()
+                if detector.name == 'lab_table' and action.name == 'lab':
+                    study = self.api.get_service('study')
+                    if study is None:
+                        return reply('The Study plugin is unavailable. Check “list plugins”.', False, 'study_unavailable')
+                    study.open_lab(self.latest)
+                if calculation:
+                    value = calculation.render()
+                    if not calculation.success:
+                        self.result = None
+                        self._show(title, value, calculation=calculation)
+                        return {**reply('See the clipboard card for the calculation message.'),
+                                'speech': calculation.value if calculation.clarification else (
+                                    calculation.verification.message if calculation.verification else 'Calculation unavailable.')}
                 if value is not None:
                     if not isinstance(value, str) or len(value) > 131072:
                         raise ValueError('Unsupported result.')
                     self.result = value
                     if action.name in {'format', 'clean'}:
                         self.sequence = self.clipboard.write(value, expected_sequence=source_sequence)
-                    self._show('Clipboard · ' + detector.name.replace('_', ' ').title(), value,
-                               [{'id': 'run', 'label': 'Copy result', 'payload': {'token': self.token, 'copy': True}}])
-                return reply('Clipboard action completed.' if value is not None else 'Opened on this PC.')
+                    self._show(title, value,
+                               [{'id': 'run', 'label': 'Copy result', 'payload': {'token': self.token, 'copy': True}}],
+                               calculation=calculation)
+                response = reply('Lab mode opened with the copied readings.' if detector.name == 'lab_table' else
+                                 'Clipboard action completed.' if value is not None else 'Opened on this PC.')
+                if calculation and calculation.verification:
+                    response['speech'] = calculation.verification.message
+                return response
         except Exception:
             return reply('Clipboard action unavailable. Check the input or local helper.', False, 'action_unavailable')
         finally:
@@ -300,10 +337,12 @@ class SmartClipboard:
         self.api.provide('smart_clipboard', self)
         self.api.on_action('run', self.perform)
         self.api.on_command([r'clipboard (?:on|off)', r"what(?:'|’)?s on my clipboard",
-                             r'(?:solve|convert) clipboard', r'clean clipboard link'], self.command,
+                             r'(?:solve|convert|molar mass|balance) clipboard', r'solve it', r'clean clipboard link',
+                             r'lab mode from clipboard'], self.command,
                             help='Offline clipboard actions; clipboard on/off controls monitoring.',
                             examples=['clipboard on', 'clipboard off', "what's on my clipboard",
-                                      'solve clipboard', 'convert clipboard', 'clean clipboard link'])
+                                      'solve clipboard', 'convert clipboard', 'molar mass clipboard', 'balance clipboard',
+                                      'lab mode from clipboard', 'clean clipboard link'])
         self.api.subscribe('activity.*', self.activity_event)
         self.api.subscribe('scene.*', self.scene_event)
         if self.clipboard is not None:

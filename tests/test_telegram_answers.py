@@ -70,7 +70,9 @@ def test_generated_answer_is_forwarded_verbatim_and_repeatable(delivery, monkeyp
         assert result.action_success is True
         assert "".join(text for _, text in sent) == answer
         assert all(recipient == 42 and len(text) <= client.TEXT_LIMIT for recipient, text in sent)
-        assert memory.get_recent_history()[-1]["content"] == answer
+        assert memory.get_last_assistant_message() == answer
+        if source == "voice":
+            assert memory.get_recent_history() == []
     assert len(calls) == 1
 
 

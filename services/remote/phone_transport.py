@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from .commands import fields, no_args, text_args
 from .security import Denied, key_id
 from .transport_store import QUEUABLE, expiry, identifier
-from . import phone_approvals, phone_files, phone_handoff
+from . import phone_approvals, phone_files, phone_handoff, phone_ocr
 
 
 def queue_args(args):
@@ -63,6 +63,8 @@ def register(registry):
         ('phone_approval_enroll', dedicated, phone_approvals.key_args),
         ('phone_approval_key', phone_approvals.key_status, no_args),
         ('phone_approval_result', phone_approvals.resolve, phone_approvals.result_args),
+        ('phone_ocr_scan', dedicated, phone_ocr.scan_args),
+        ('phone_ocr_confirm', dedicated, phone_ocr.confirm_args),
     ):
         registry.register(name, handler, risk='safe', validate=validator, scope='phone_data')
 
@@ -214,5 +216,22 @@ def router(service):
     @routes.post('/phone/file/read')
     async def read(request: Request):
         return await handle(request, 'phone_file_read')
+
+    async def ocr(request, name, action):
+        try:
+            auth, args = await authorize(request, name)
+            value = await asyncio.to_thread(action, service, auth['device'], auth['epoch'], args)
+            request.state.remote_audit['result'] = 'queued'
+            return JSONResponse(value)
+        except Exception:
+            return refused()
+
+    @routes.post('/phone/ocr/scan')
+    async def scan(request: Request):
+        return await ocr(request, 'phone_ocr_scan', phone_ocr.scan)
+
+    @routes.post('/phone/ocr/confirm')
+    async def confirm(request: Request):
+        return await ocr(request, 'phone_ocr_confirm', phone_ocr.confirm)
 
     return routes

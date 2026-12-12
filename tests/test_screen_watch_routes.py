@@ -107,16 +107,17 @@ def test_requested_speech_uses_only_offline_tts(screen, monkeypatch, channel):
 
 def test_local_only_tts_bypasses_network_and_all_audio_caches(monkeypatch):
     from services.voice.tts import tts
+    from services.voice import options
     calls = []
     async def audio(fn, *args):
-        calls.append(fn.__name__)
+        calls.append((fn.__name__, args[2]))
     def forbidden(*a, **k):
         pytest.fail("Private screen speech reached an online/cache path")
     monkeypatch.setattr(tts, "_on_audio_thread", audio)
+    monkeypatch.setattr(options, "can_speak", lambda **_: True)
     monkeypatch.setattr(tts, "_cached", forbidden)
-    monkeypatch.setattr(tts, "_speak_online", forbidden)
     asyncio.run(tts.speak("A private local summary.", cache=True, local_only=True))
-    assert calls == ["_speak_offline"]
+    assert calls == [("_speak_offline", False)]
     assert not tts._saying
 
 

@@ -28,6 +28,7 @@ SHORTCUT_SEARCH = "\\s"
 TRIGGER_PHRASES = ("search the web for ", "web search ", "look up ")
 MAX_RESULTS = 5
 DDGS_NO_RESULTS = "No results found."
+VOICE_SEARCH_REPLY = "Type your query in the command bar to search the web."
 
 
 @dataclass
@@ -99,6 +100,10 @@ async def build_search_context(message: str, cite: bool = True) -> str | None:
     query = extract_search_query(message)
     if query is None:
         return None
+    from providers.policy import voice_local
+
+    if voice_local.get():
+        return VOICE_SEARCH_REPLY
     if config.AI_ASSIST_ONLY:
         from services.network.status import network
         if not network.online:

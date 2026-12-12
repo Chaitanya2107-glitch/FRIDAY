@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "allowed_categories": [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8],
+  "distraction_seconds": 60,
+  "sample_fresh_seconds": 75,
+  "usage_gap_seconds": 5,
+  "low_battery_percent": 5,
+  "urgency": 0.45,
+  "return_urgency": 0.25,
+  "_comments": {
+    "enabled": "Local master switch for phone context collection, context reads and moments.",
+    "allowed_categories": "Android application category numbers. -1 is unknown. Other categories are discarded.",
+    "distraction_seconds": "Continuous foreground usage before proposing a task nudge.",
+    "sample_fresh_seconds": "Maximum age for live foreground and proximity observations.",
+    "usage_gap_seconds": "Tolerance for gaps between foreground intervals.",
+    "low_battery_percent": "Offer charging help at or below this charge.",
+    "urgency": "Candidate urgency passed to the existing Moments policy.",
+    "return_urgency": "Low urgency lets etiquette queue a welcome until the user is back at the laptop."
+  }
+}

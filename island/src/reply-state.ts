@@ -1,3 +1,5 @@
+import type { ComputationCard } from './types.ts';
+
 export interface CapsuleReply {
   text: string;
   kind: 'reply' | 'reminder' | 'question' | 'work';
@@ -10,6 +12,7 @@ export interface CapsuleReply {
   pluginId?: string;
   ttlMs?: number;
   swatch?: string;
+  computation?: ComputationCard;
   pluginActions?: { label: string; run: () => Promise<{ ok: boolean; text: string }> }[];
 }
 

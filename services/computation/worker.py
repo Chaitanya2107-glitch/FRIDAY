@@ -8,17 +8,26 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from services.computation.engine import EngineResult, MAX_INPUT, encode, evaluate
+from services.computation.limits import limit_memory
 
 
 def main() -> None:
     try:
-        data = json.loads(sys.stdin.read(MAX_INPUT * 8 + 100))
+        # Keep the Windows job handle open for the whole request.
+        job = limit_memory()
+        data = json.loads(sys.stdin.read(MAX_INPUT * 12 + 100))
         command = data.get("command") if isinstance(data, dict) else None
         if not isinstance(command, str) or not command.strip() or len(command) > MAX_INPUT:
             raise ValueError("Invalid or oversized command.")
-        result = evaluate(command)
+        if data.get("science") is True:
+            from services.science.dispatch import solve
+            result = solve(command)
+        else:
+            result = evaluate(command)
+    except MemoryError:
+        result = EngineResult(False, "engine", "Calculation exceeded the worker memory limit.")
     except ImportError:
-        result = EngineResult(False, "engine", "SymPy is missing. Install the project's requirements first.")
+        result = EngineResult(False, "engine", "A local calculation dependency is missing. Install the project's requirements.")
     except (ValueError, SyntaxError, TypeError, ArithmeticError, NotImplementedError, RecursionError) as error:
         result = EngineResult(False, "engine", str(error)[:500] or "This calculation is undefined or unsupported.")
     except Exception:

@@ -18,6 +18,11 @@ qrcode>=8,<9           # Laptop-only one-time phone pairing QR
 # ── Environment / config ──────────────────────────────────────────────────────
 python-dotenv>=1.0.0    # Loads .env files into os.environ
 sympy>=1.14,<2          # Offline exact math, calculus, matrices and atom balancing
+pint>=0.24,<1          # Offline unit arithmetic and dimensional checks
+scipy>=1.13,<2         # Offline statistical inference and distributions
+matplotlib>=3.8,<4     # Offline lab graph exports
+PyYAML>=6,<7           # Physics formula data
+periodictable>=2,<3    # Bundled offline element data
 
 # ── AI Providers ──────────────────────────────────────────────────────────────
 # OpenRouter uses the openai SDK (it's OpenAI-compatible) — required
@@ -32,8 +37,10 @@ faster-whisper>=1.2.0   # Speech-to-text + voice-activity detection (auto-stop l
 onnx-asr>=0.12.0        # Parakeet speech-to-text (the main STT model; faster-whisper is the fallback)
 torch>=2.0.0            # GPU support for faster-whisper — install the CUDA build from pytorch.org
 pyaudio>=0.2.14         # Microphone recording and speech playback
-av>=12.0.0              # Decodes speech audio as it streams in (installed with faster-whisper)
-edge-tts>=7.0.0         # Online neural voice
+av>=12.0.0              # Local audio decoding for faster-whisper
+openwakeword==0.6.0      # Offline keyword recognition via ONNX
+pywebrtc-audio==0.2.0    # Acoustic echo cancellation on desktop
+vosk==0.3.45            # Optional small streaming recognizer and interruption cues
 piper-tts==1.8.0        # Offline neural voice (services/voice/tts.py)
 pypdfium2               # PDF pages as images, for the vision AI (timetables)
 pyttsx3>=2.90           # Last-resort offline voice (Hindi text, or Piper missing)
@@ -43,6 +50,7 @@ ddgs>=9.0.0             # DuckDuckGo search, no API key (successor to duckduckgo
 playwright==1.64.0      # Owned visible/headless browser; python -m playwright install chromium
 scrapling==0.5          # Parser only; shares Playwright's pages (no second browser stack)
 pywinauto==0.6.9; sys_platform == "win32"  # Stable Windows UI Automation adapter
+pywin32>=306; sys_platform == "win32"    # Job Object memory cap for calculation workers
 
 # ── System control (Windows) ──────────────────────────────────────────────────
 pycaw>=20251023         # Volume control via Windows Core Audio

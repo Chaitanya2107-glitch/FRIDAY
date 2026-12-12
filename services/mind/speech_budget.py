@@ -6,13 +6,20 @@ import sqlite3
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+from functools import lru_cache
 
+from core.alive_config import AlivePreferences, load_settings
 from core.logger import logger
 from services.mind.cognition import cognition, redact
 
 DAILY_LIMIT = 3
 IGNORE_AFTER = 45 * 60
 delivery_id = ContextVar('friday_unsolicited_speech_id', default=None)
+
+
+@lru_cache(maxsize=1)
+def _default_preferences() -> AlivePreferences:
+    return load_settings().policy.preferences
 
 
 def current(now, *, input_observed=False, include_mood=True):
@@ -74,7 +81,7 @@ class SpeechBudget:
                        "WHERE life_reactions.reaction='ignored' AND excluded.reaction!='ignored'",
                        (f"speech:{row['id']}", row['context'], reaction, at))
 
-    def availability(self, db, now, context, *, daily_limit=None):
+    def availability(self, db, now, context, *, daily_limit=None, preferences=None):
         """Inspect the shared budget inside the transaction that can reserve a line."""
         from services.mind.life_state import HISTORY_SECONDS, LifeState
         stamp, day = now.timestamp(), now.date().isoformat()
@@ -89,7 +96,15 @@ class SpeechBudget:
         welcome = alpha / (alpha + beta)
         limit = DAILY_LIMIT if welcome >= .4 else min(DAILY_LIMIT, 2 if welcome >= .25 else 1)
         used = db.execute('SELECT COUNT(*) FROM speech_decisions WHERE day=? AND charged=1', (day,)).fetchone()[0]
-        block = ('hard daily limit' if used >= DAILY_LIMIT else
+        if preferences is None:
+            saved = None
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='foundation_state'").fetchone():
+                saved = db.execute("SELECT value FROM foundation_state WHERE namespace='alive' AND key='preferences'").fetchone()
+            preferences = AlivePreferences.model_validate_json(saved[0]) if saved else _default_preferences()
+        if daily_limit is not None or preferences.chattiness < 1:
+            daily_limit = preferences.quota(DAILY_LIMIT if daily_limit is None else daily_limit)
+        block = ('quiet day is on' if preferences.quiet_day else
+                 'hard daily limit' if used >= DAILY_LIMIT else
                  'configured daily limit' if daily_limit is not None and used >= daily_limit else
                  'learned daily limit' if used >= limit else
                  'learned cooldown' if engagement['cooldown_until'] > stamp else '')
@@ -116,10 +131,15 @@ class SpeechBudget:
         return None if block else ident
 
     def decide(self, now, kind, text, *, reason, evidence=None, blocked='', source=None, public=True, context=None,
-               input_observed=False):
+               input_observed=False, respect_residue=True):
         try:
             try:
                 situation, mood, guard = current(now, input_observed=input_observed)
+                if respect_residue and not guard and not blocked:
+                    from services.mind.emotion import residue_held
+
+                    if residue_held(now):
+                        guard = 'waiting after a recent interaction'
             except (OSError, ValueError, RuntimeError, sqlite3.Error, TypeError) as error:
                 logger.debug('Speaking state unavailable (%s)', type(error).__name__)
                 situation, mood, guard = 'unknown|normal|unknown', 'unavailable', 'current state unavailable'

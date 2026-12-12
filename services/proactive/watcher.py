@@ -166,8 +166,11 @@ async def _suggest_habit(now: datetime) -> None:
     """A habit suggestion, with its buttons (services/activity/habits.py decides whether it's the moment)."""
     s = await asyncio.to_thread(habits.next_suggestion, activity_log, now)
     if s:
+        from services.mind.emotion import note_suggestion
+
         await _notify(s.text, buttons.offer(
-            s.buttons, habit=s.key, id=s.id, minute=s.minute, loop=asyncio.get_running_loop()))
+            s.buttons, habit=s.key, id=s.id, minute=s.minute, loop=asyncio.get_running_loop()),
+            on_sent=lambda: note_suggestion(s.id, 'sent'))
 
 
 _off_mode_since: float | None = None  # when the apps in use stopped fitting the mode that's on
@@ -264,7 +267,10 @@ async def _close_day_if_due(now, daily_rhythm):
     await asyncio.to_thread(talk.fade)
     await asyncio.to_thread(life.close_day, now)
     try:
-        await asyncio.to_thread(consolidation.nightly, now)
+        from services.mind import dream
+
+        if not await asyncio.to_thread(dream.enabled):
+            await asyncio.to_thread(consolidation.nightly, now)
     except (OSError, ValueError, sqlite3.Error) as error:
         logger.warning('Nightly consolidation unavailable (%s)', type(error).__name__)
     await asyncio.to_thread(brain.nightly, now)
@@ -290,9 +296,7 @@ async def _tick(now: datetime) -> None:
     started = time.monotonic()
     await _check_mode_left_on(now)  # first: a forgotten quiet mode shouldn't keep her quiet this minute
     busy = await asyncio.to_thread(is_busy)
-    if roast := personality.game_toast(activity_log.app, now):  # a game in study mode / class — shown while gaming too
-        from services import body_state
-        await _notify(roast, on_sent=lambda: body_state.push('roast', roast))
+    await asyncio.to_thread(personality.offer_game_moment, activity_log.app)
     for alert in await asyncio.to_thread(limits.due_alerts, activity_log, now):  # app limits — shown while gaming too
         await _deliver(alert)
     from services import briefing_runtime
@@ -337,7 +341,13 @@ async def _tick(now: datetime) -> None:
     ):
         _save_state(last_briefing=now.date().isoformat())  # first, so a failure can't repeat it every minute
         logger.info("Morning briefing")
-        await _deliver(await asyncio.to_thread(briefing.build, now))
+        from services.mind import dream
+
+        text = await asyncio.to_thread(briefing.build, now)
+        if await asyncio.to_thread(dream.enabled):
+            await _notify(text, on_sent=lambda: dream.briefing_ready(now.date().isoformat()))
+        else:
+            await _deliver(text)
 
     if (
         not busy

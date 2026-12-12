@@ -4,13 +4,14 @@ import math
 import re
 import threading
 from typing import Callable
+from services.computation.engine import EngineResult
 
 
 @dataclass(frozen=True)
 class Action:
     name: str
     label: str
-    run: Callable[[str], str | None]
+    run: Callable[[str], str | EngineResult | None]
 
 
 @dataclass(frozen=True)

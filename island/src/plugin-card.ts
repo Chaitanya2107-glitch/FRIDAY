@@ -1,6 +1,10 @@
 /** Validate literal plugin cards before putting them in a transient surface. */
+import { readComputation } from './conversation.ts';
+import type { ComputationCard } from './types.ts';
+
 export interface PluginCard {
-  owner: string; title: string; text: string; ttlMs: number; swatch?: string;
+  owner: string; title: string; text: string; ttlMs: number; swatch?: string; protocolComplete?: boolean;
+  computation?: ComputationCard;
   actions: { id: string; label: string; payload: Record<string, unknown> }[];
 }
 
@@ -21,7 +25,12 @@ export function pluginCard(event: Record<string, unknown>): PluginCard | null {
   const ttl = typeof value.ttl_s === 'number' && Number.isFinite(value.ttl_s) ? Math.max(1, Math.min(3600, value.ttl_s)) : 30;
   const swatch = event.plugin_id === 'smart_clipboard' && value.title === 'Clipboard · Color'
     ? value.body.match(/^#[a-fA-F0-9]{6}(?:[a-fA-F0-9]{2})?(?=\s|$)/)?.[0] : undefined;
-  return { owner: event.plugin_id, title: value.title, text: value.body, actions, ttlMs: ttl * 1000, swatch };
+  const protocolComplete = event.plugin_id === 'scenes' && value.protocol_complete === true && !actions.length
+    && !/[\r\n]/.test(value.body);
+  const computation = event.plugin_id === 'study' || event.plugin_id === 'smart_clipboard' &&
+    /^Clipboard · (?:Math|Units|Chem Formula|Chem Reaction|Lab Table)$/.test(value.title)
+    ? readComputation(value.computation) : undefined;
+  return { owner: event.plugin_id, title: value.title, text: value.body, actions, ttlMs: ttl * 1000, swatch, protocolComplete, computation };
 }
 
 /** Briefings belong in the existing expanded FRIDAY view. */

@@ -1,10 +1,31 @@
 """Purpose-scoped language assistance and local background review."""
 from contextvars import ContextVar
+from functools import wraps
+from urllib.parse import urlsplit
 
 from core.config import config
 from core.errors import ProviderError
 
 purpose = ContextVar("ai_purpose", default=None)
+voice_local = ContextVar("voice_local", default=False)
+
+
+def local_voice_turn(function):
+    @wraps(function)
+    async def run(*args, **kwargs):
+        token = voice_local.set(True)
+        try:
+            return await function(*args, **kwargs)
+        finally:
+            voice_local.reset(token)
+    return run
+
+
+def on_device_ollama():
+    url = urlsplit(config.OLLAMA_BASE_URL)
+    return url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"} and not (
+        url.username or url.password or config.OLLAMA_MODEL.endswith((":cloud", "-cloud"))
+    )
 
 
 def check_allowed(task=None):

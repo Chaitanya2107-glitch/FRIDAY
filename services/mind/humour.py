@@ -106,7 +106,17 @@ def allowed(now=None) -> bool:
 def should_joke(where: str, weight: float = 1.0, rng: random.Random = random) -> bool:
     """Thompson sampling: joke with a chance drawn from the belief. weight > 1 for obvious openings (a game in study mode)."""
     liked, disliked = _belief(load(), where)
-    return rng.random() < min(1.0, rng.betavariate(liked, disliked) * weight)
+    from services.mind.emotion import local_inner_weather, mood_behaviour
+
+    draw = rng.random()
+    chance = min(1.0, rng.betavariate(liked, disliked) * weight)
+    weather = local_inner_weather()
+    if weather is not None and weather.withdrawn:
+        chance *= weather.residue.settings.humour_multiplier
+    behaviour = mood_behaviour()
+    if behaviour is not None:
+        chance = min(chance, behaviour.humour_probability)
+    return draw < chance
 
 
 def told(where: str, kind: str, now: float | None = None) -> None:
@@ -127,6 +137,11 @@ def reaction(text: str) -> str:
     if _LAUGH.search(text):
         return "liked"
     return "ignored"
+
+
+def laugh_free(text: str) -> str:
+    """Keep the wording on either side of a laugh cue for local callback learning."""
+    return ' '.join(_LAUGH.split(text))
 
 
 def hear(message: str, now: float | None = None) -> str | None:

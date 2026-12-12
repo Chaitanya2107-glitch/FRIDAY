@@ -10,7 +10,10 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "tauri": "tauri"
   },
-  "dependencies": { "@tauri-apps/api": "^2.10.1" },
+  "dependencies": {
+    "@tauri-apps/api": "^2.10.1",
+    "katex": "^0.16.28"
+  },
   "devDependencies": {
     "@tauri-apps/cli": "^2.10.1",
     "typescript": "~5.9.3",

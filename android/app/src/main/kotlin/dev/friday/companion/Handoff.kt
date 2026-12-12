@@ -41,7 +41,7 @@ class Handoff(private val repo: Repository, private val context: Context) {
                         created = data.getValue("created").jsonPrimitive.double
                         expiresAt = data.getValue("expires_at").jsonPrimitive.double
                         require(id.matches(Regex("[A-Za-z0-9_-]{16,128}")))
-                        require(type in setOf("text", "link", "file", "ring", "approval", "notice", "notice_cancel", "triage_policy", "phone_mode"))
+                        require(type in setOf("text", "link", "file", "ring", "approval", "notice", "notice_cancel", "triage_policy", "phone_mode", "ocr_review", "ocr_result"))
                         require(payload.toByteArray(Charsets.UTF_8).size <= 16000)
                         require(created.isFinite() && expiresAt.isFinite() && expiresAt > created && expiresAt - created <= 86400 && created <= now + 60)
                     }
@@ -67,6 +67,7 @@ class Handoff(private val repo: Repository, private val context: Context) {
                         "notice_cancel" -> repo.presence.cancelNotice(data)
                         "triage_policy" -> repo.presence.policy(data)
                         "phone_mode" -> repo.presence.mode(data)
+                        "ocr_review", "ocr_result" -> OcrReply.notify(context, row)
                         else -> notify(row)
                     }
                 }

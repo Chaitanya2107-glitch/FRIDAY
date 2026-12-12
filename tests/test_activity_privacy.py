@@ -116,6 +116,7 @@ def test_internal_intent_routes_activity_privately_too(activity):
 @pytest.mark.parametrize('surface', ['chat', 'voice'])
 def test_composed_commands_keep_nested_activity_results_private(activity, monkeypatch, surface):
     from interfaces.api.routes import chat, voice
+    monkeypatch.setattr(voice.options, 'can_speak', lambda **kwargs: True)
     async def no_context(*args, **kwargs):
         return None
     async def composed(*args, **kwargs):

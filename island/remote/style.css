@@ -9,3 +9,4 @@ select{font:inherit;width:100%;min-height:48px;padding:12px;color:#eee;backgroun
 .wellbeing{margin-top:18px}.wellbeing h2{font-size:20px}.wellbeing-scores{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}.wellbeing-scores button{padding:12px 0;min-width:0;min-height:48px;font-size:18px;color:var(--accent)}#wellbeing-status{font-size:11px;margin-bottom:0}.wellbeing .hint{margin-bottom:0}
 .private-check{margin-top:18px}.private-check h2{font-size:20px}#view-private-check{width:100%;color:var(--accent)}.private-check-choices{display:grid;grid-template-columns:1fr 1fr;gap:8px}.private-check-choices button{font-size:12px;padding:12px 8px}#private-check-status{font-size:11px;margin-bottom:0}
 .private-goals{margin-top:18px}.private-goals h2{font-size:20px}#view-goals,#goals-list button{width:100%;color:var(--accent)}#goals-list button{margin-top:8px;overflow-wrap:anywhere}#goals-status{font-size:11px;margin-bottom:0}
+#talk { touch-action: none; }

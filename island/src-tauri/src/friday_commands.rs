@@ -7,6 +7,12 @@ use serde::Deserialize;
 #[serde(rename_all = "lowercase")]
 pub enum HandyAction { Toggle, Cancel }
 
+fn microphone_enabled(settings: &str) -> bool {
+    let Ok(settings) = serde_json::from_str::<serde_json::Value>(settings) else { return false };
+    let Some(settings) = settings.as_object() else { return false };
+    settings.get("microphone").map_or(true, |value| value.as_bool() == Some(true))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15,6 +21,14 @@ mod tests {
         for action in ["\"toggle\"", "\"cancel\""] { assert!(serde_json::from_str::<HandyAction>(action).is_ok()); }
         for action in ["\"launch\"", "\"powershell\"", "{}"] { assert!(serde_json::from_str::<HandyAction>(action).is_err()); }
     }
+
+    #[test]
+    fn dictation_rejects_a_disabled_or_invalid_microphone_setting() {
+        assert!(microphone_enabled(r#"{"microphone":true}"#));
+        assert!(!microphone_enabled(r#"{"microphone":false}"#));
+        assert!(!microphone_enabled(r#"{"microphone":"false"}"#));
+        assert!(!microphone_enabled("broken"));
+    }
 }
 
 #[tauri::command]
@@ -22,6 +36,13 @@ pub fn handy_control(action: HandyAction, window: WebviewWindow, state: State<'_
     use std::{os::windows::process::CommandExt, process::Command};
     if window.label() != "main" { return Err("Use Handy from Island's command bar.".into()); }
     if matches!(action, HandyAction::Toggle) {
+        let config = crate::config::load(&state.path)?;
+        let root = crate::startup::backend_root(&config.startup.backend_root)?;
+        let enabled = match std::fs::read_to_string(root.join("memory/voice-settings.json")) {
+            Ok(settings) => microphone_enabled(&settings),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if !enabled { return Err("The microphone is off in Voice settings.".into()); }
         let runtime = state.runtime.lock().map_err(|_| "Window state unavailable")?;
         if crate::display::blocked(&runtime) { return Err("Dictation is hidden while gaming or fullscreen.".into()); }
         if !matches!(runtime.mode.as_str(), "peek" | "sneak" | "expanded")

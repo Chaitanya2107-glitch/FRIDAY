@@ -1,7 +1,8 @@
-"""A fixed five-column schema: no titles, URLs, payloads or arbitrary metadata."""
+"""Local activity sessions and the separately opted-in detail timeline."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from math import isfinite
 from pathlib import Path
 import sqlite3
 import threading
@@ -9,6 +10,9 @@ import threading
 from services import settings_store
 
 from .policy import CATEGORIES
+
+TIMELINE_FIELDS = ('process', 'app', 'title', 'file', 'media_title', 'media_artist', 'idle', 'screen', 'category')
+TIMELINE_COLUMNS = ','.join(TIMELINE_FIELDS)
 
 
 def bounds(period: str, now: datetime) -> tuple[float, float]:
@@ -44,6 +48,15 @@ class Store:
             self.db.close()
             raise ValueError('Unexpected activity database schema; original data was preserved.')
         self.db.execute('CREATE INDEX IF NOT EXISTS sessions_end ON sessions(end)')
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS timeline_segments (
+                start REAL NOT NULL, end REAL NOT NULL CHECK(end > start),
+                process TEXT NOT NULL, app TEXT NOT NULL, title TEXT NOT NULL, file TEXT NOT NULL,
+                media_title TEXT NOT NULL, media_artist TEXT NOT NULL, idle INTEGER NOT NULL CHECK(idle IN (0,1)),
+                screen TEXT NOT NULL, category TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS timeline_end ON timeline_segments(end);
+        """)
         self.db.commit()
 
     def save(self, session: dict, rowid: int | None = None) -> int | None:
@@ -77,11 +90,70 @@ class Store:
                     for row in self.db.execute('SELECT start,end,process,app_name,category FROM sessions '
                                               'WHERE end > ? AND start < ? ORDER BY start', (start, end))]
 
+    def save_timeline(self, start: float, end: float, values: tuple, rowid: int | None) -> int:
+        with self.lock, self.db:
+            if rowid is None:
+                return self.db.execute(
+                    f'INSERT INTO timeline_segments(start,end,{TIMELINE_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                    (start, end, *values)).lastrowid
+            self.db.execute('UPDATE timeline_segments SET end=? WHERE rowid=?', (end, rowid))
+            return rowid
+
+    def timeline_rows(self, start: float, end: float, *, limit: int = -1) -> list[dict]:
+        with self.lock:
+            return [dict(row, start=max(row['start'], start), end=min(row['end'], end), idle=bool(row['idle']))
+                    for row in self.db.execute('SELECT * FROM timeline_segments '
+                                               'WHERE end > ? AND start < ? ORDER BY start LIMIT ?', (start, end, limit))]
+
+    def compact_timeline(self, cutoff: float, active_id: int | None = None) -> tuple[int, int, int]:
+        """Expire data and consolidate identical neighbors without moving the live row."""
+        with self.lock, self.db:
+            expired = self.db.execute('DELETE FROM timeline_segments WHERE end <= ?', (cutoff,)).rowcount
+            clipped = self.db.execute('UPDATE timeline_segments SET start=? WHERE start < ?', (cutoff, cutoff)).rowcount
+            rows = self.db.execute(f'SELECT rowid,start,end,{TIMELINE_COLUMNS} FROM timeline_segments ORDER BY start').fetchall()
+            previous_id, previous_end, previous_values = None, None, None
+            merged = 0
+            for rowid, start, end, *values in rows:
+                if (previous_id is not None and rowid != active_id and previous_id != active_id
+                        and start == previous_end and values == previous_values):
+                    self.db.execute('UPDATE timeline_segments SET end=? WHERE rowid=?', (end, previous_id))
+                    self.db.execute('DELETE FROM timeline_segments WHERE rowid=?', (rowid,))
+                    merged += 1
+                else:
+                    previous_id, previous_values = rowid, values
+                previous_end = end
+            return expired, clipped, merged
+
+    def trim_timeline_since(self, cutoff: float):
+        with self.lock, self.db:
+            self.db.execute('DELETE FROM timeline_segments WHERE start >= ?', (cutoff,))
+            self.db.execute('UPDATE timeline_segments SET end=? WHERE end > ?', (cutoff, cutoff))
+
+    def wipe_range(self, start: float, end: float) -> int:
+        """Remove only [start, end), preserving the parts of intervals outside it."""
+        if not isfinite(start) or not isfinite(end) or start >= end:
+            raise ValueError('Give a finite activity range with an end after the start.')
+        with self.lock, self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            count = 0
+            for table, fields in (('timeline_segments', TIMELINE_COLUMNS), ('sessions', 'process,app_name,category')):
+                # Duplicate a straddling row's right side before shortening its original.
+                self.db.execute(f'INSERT INTO {table}(start,end,{fields}) SELECT ?,end,{fields} FROM {table} '
+                                'WHERE start < ? AND end > ?', (end, start, end))
+                count += self.db.execute(f'DELETE FROM {table} WHERE start >= ? AND end <= ?', (start, end)).rowcount
+                count += self.db.execute(f'UPDATE {table} SET start=? WHERE start >= ? AND start < ?',
+                                         (end, start, end)).rowcount
+                count += self.db.execute(f'UPDATE {table} SET end=? WHERE start < ? AND end > ?',
+                                         (start, start, start)).rowcount
+            return count
+
     def delete_all(self):
         with self.lock:
-            self.db.execute('DELETE FROM sessions')
-            self.db.commit()
+            with self.db:
+                self.db.execute('DELETE FROM sessions')
+                deleted = self.db.execute('DELETE FROM timeline_segments').rowcount
             self.db.execute('VACUUM')
+            return deleted
 
     def close(self):
         with self.lock:

@@ -43,3 +43,12 @@ def test_friday_not_running(monkeypatch):
         raise friday.urllib.error.URLError("refused")
     monkeypatch.setattr(friday.urllib.request, "build_opener", lambda handler: SimpleNamespace(open=refused))
     assert friday.ask("hi").startswith("FRIDAY isn't running")
+
+
+def test_etiquette_status_runs_offline(monkeypatch, capsys):
+    from services.mind import etiquette
+
+    monkeypatch.setattr(etiquette, 'status', lambda: 'Receptiveness 0.50. Input pause pending.')
+    monkeypatch.setattr(friday, 'ask', lambda _: (_ for _ in ()).throw(AssertionError('CLI contacted chat')))
+    assert friday.main(['etiquette', 'status'], None) == 0
+    assert 'Receptiveness 0.50' in capsys.readouterr().out

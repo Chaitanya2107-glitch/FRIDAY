@@ -14,13 +14,16 @@ The asked-for watches are in asked.py; Claude Code and terminal alerts arrive th
 
 import asyncio
 import os
+import sqlite3
 import time
 from pathlib import Path
 
 import psutil
 
 from core.config import config
+from core.alive_events import DeskPetDownload, EventName, Sensor
 from core.logger import logger
+from services.event_bus import event_bus
 from services.network.status import network
 from services.watch import asked, done
 
@@ -40,9 +43,21 @@ def _size(n: int) -> str:
 
 class Downloads:
     def __init__(self, folder: Path | None = None):
-        self.folder = folder or DOWNLOADS
+        self.folder = folder if folder is not None else self._downloads_folder()
         self._partial: dict[str, float] = {}  # partial file name → when first seen
         self._known: set[str] | None = None   # finished files already there (None: not looked yet)
+
+    @staticmethod
+    def _downloads_folder() -> Path:
+        if os.name == 'nt' and DOWNLOADS == Path.home() / 'Downloads':
+            from win32com.shell import shell
+            from pywintypes import com_error
+
+            try:
+                return Path(shell.SHGetKnownFolderPath(shell.FOLDERID_Downloads, 0, None))
+            except (OSError, com_error):
+                pass
+        return DOWNLOADS
 
     def check(self, now: float | None = None) -> list[tuple[Path, bool]]:
         """
@@ -178,7 +193,13 @@ async def run_watches() -> None:
         try:
             now = time.time()
             alerts = []
-            for path, slow in await asyncio.to_thread(downloads.check, now):
+            completed = await asyncio.to_thread(downloads.check, now)
+            if completed:
+                try:
+                    await asyncio.to_thread(event_bus.publish, EventName.DESK_PET_DOWNLOAD, DeskPetDownload(len(completed)))
+                except (OSError, sqlite3.Error) as error:
+                    logger.debug('Desk pet download cue unavailable (%s)', type(error).__name__)
+            for path, slow in completed:
                 if alert := await asyncio.to_thread(announce, path, slow):
                     alerts.append(alert)
             alerts += await asyncio.to_thread(asked.check, now, network.online)

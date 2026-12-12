@@ -46,6 +46,7 @@ class MainActivityStartupTest {
 
     @Test fun pairedLaunchRendersWithAllOptionalAccessOff() {
         val app = ApplicationProvider.getApplicationContext<CompanionApp>()
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
         app.repository.settings.paired = true
         val activity = Robolectric.buildActivity(MainActivity::class.java)
         try {
@@ -55,6 +56,8 @@ class MainActivityStartupTest {
             assertFalse(app.repository.sharingRunning)
             assertFalse(app.repository.settings.phoneModes)
             assertFalse(app.repository.settings.notificationSnooze)
+            assertFalse(app.repository.settings.spokenVoiceReplies)
+            assertEquals(PackageManager.PERMISSION_DENIED, app.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
         } finally {
             activity.pause().stop().destroy()
             app.repository.scope.cancel()

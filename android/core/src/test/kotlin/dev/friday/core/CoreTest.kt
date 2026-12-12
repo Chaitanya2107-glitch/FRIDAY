@@ -10,6 +10,8 @@ import javax.net.ssl.SSLHandshakeException
 import kotlin.test.*
 import kotlinx.serialization.json.*
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.tls.HandshakeCertificates
@@ -100,5 +102,29 @@ class CoreTest {
     @Test fun qrOriginsRejectOtherServersAndCleartext() {
         listOf("http://laptop.test.ts.net", "https://evil.example", "https://foo.ts.net@evil.example", "https://foo.ts.net/path", "https://foo.ts.net?x=y").forEach { assertFails { PairingGrant.origin(it) } }
         assertEquals("https://laptop.test.ts.net", PairingGrant.origin("https://laptop.test.ts.net/"))
+    }
+
+    @Test fun onlyTheSignedVoiceEndpointAllowsAFullClipAndLargeReply() {
+        val fullClip = buildJsonObject { put("audio", "A".repeat(640_060)); put("speak", true) }
+        var signed = byteArrayOf()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("/v1/voice", request.url.encodedPath)
+            assertContentEquals(Protocol.canonical("POST", "/remote/v1/voice", fullClip.toString().toByteArray(),
+                request.header("X-Timestamp")!!, request.header("X-Nonce")!!), signed)
+            val reply = buildJsonObject { put("audio", "A".repeat(262_144)) }
+            Response.Builder().request(request).protocol(okhttp3.Protocol.HTTP_1_1).code(200).message("OK")
+                .body(reply.toString().toResponseBody()).build()
+        }.build()
+        val client = SignedClient("https://mock.test.ts.net", "voice-test", RequestKey { bytes ->
+            signed = bytes
+            ByteArray(64)
+        }, http)
+        assertFailsWith<IllegalArgumentException> { client.json("POST", "commands", fullClip) }
+        assertEquals(262_144, client.json("POST", "voice", fullClip).body.getValue("audio").jsonPrimitive.content.length)
+        assertFailsWith<IllegalArgumentException> {
+            client.json("POST", "voice", buildJsonObject { put("audio", "A".repeat(641_024)) })
+        }
+        assertFalse("voice_command" in CommandQueue.SAFE)
     }
 }

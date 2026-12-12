@@ -1,11 +1,14 @@
 """360px PWA smoke against a local mock that verifies real browser signatures."""
+import base64
 import hashlib
+import io
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import threading
 import time
 from urllib.parse import urlsplit
+import wave
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -21,7 +24,13 @@ def test_phone_at_360px(tmp_path):
         pytest.fail('Build the phone shell with npm run build:remote in island first.')
     state = dict(devices={}, commands=[], queued={}, verified=0, revoked=False, refuse_revoke=True,
                  care_confirmed=False, care_can_log=False, care_taps=[], care_question_gets=0,
-                 care_pending=True, care_answers=[], chat_texts=[], goal_gets=0, goal_calls=[], goal_receipts=set())
+                 care_pending=True, care_answers=[], chat_texts=[], goal_gets=0, goal_calls=[], goal_receipts=set(),
+                 voice_clips=[])
+    reply_wav = io.BytesIO()
+    with wave.open(reply_wav, 'wb') as reply:
+        reply.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        reply.writeframes(b'\0' * 3200)
+    reply_audio = base64.b64encode(reply_wav.getvalue()).decode()
     proofs = RequestProofs()
     key = ec.generate_private_key(ec.SECP256R1())
     public = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
@@ -95,6 +104,22 @@ def test_phone_at_360px(tmp_path):
                     private = body['args']['text'] == 'Private care reply'
                     value = dict(text='Private care reply stays local.' if private else 'Hello from FRIDAY', allow_speech=not private)
                     self.reply(('event: reply\ndata: ' + json.dumps(value) + '\n\nevent: done\ndata: {}\n\n').encode(), 'text/event-stream')
+                elif path.endswith('/voice'):
+                    assert set(body) == {'audio', 'speak'} and type(body['speak']) is bool
+                    with wave.open(io.BytesIO(base64.b64decode(body['audio'], validate=True))) as clip:
+                        assert (clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) == (1, 2, 16000)
+                        frames = clip.getnframes()
+                        assert 0 < frames <= 15 * 16000
+                        assert len(clip.readframes(frames)) == 2 * frames
+                    state['voice_clips'].append((frames, body['speak']))
+                    if len(state['voice_clips']) == 3:
+                        self.reply(dict(result='approval_required', challenge='mock-challenge',
+                                        command='lock_pc', args={}, expires_in=60, pin_required=True))
+                    else:
+                        data = dict(text=f"Voice reply {len(state['voice_clips'])}")
+                        if body['speak']:
+                            data['audio'] = reply_audio
+                        self.reply(dict(result='completed', data=data))
                 elif path.endswith('/queue'):
                     assert set(body) == {'id', 'created', 'expires_at', 'command', 'args'}
                     assert body['command'] in {'start_focus', 'stop_focus', 'set_scene', 'add_note', 'ring_laptop'}
@@ -163,7 +188,8 @@ def test_phone_at_360px(tmp_path):
     try:
         with playwright.sync_playwright() as p:
             try:
-                browser = p.chromium.launch(headless=True)
+                browser = p.chromium.launch(headless=True, args=[
+                    '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'])
             except playwright.Error as error:
                 if 'Executable doesn\'t exist' in str(error):
                     pytest.skip('Playwright installed; Chromium executable missing.')
@@ -305,12 +331,65 @@ def test_phone_at_360px(tmp_path):
             page.locator('#approval-pin').fill('123456'); page.locator('#confirm-form button[type=submit]').click()
             page.locator('#confirm').wait_for(state='hidden')
             page.locator('[data-screen="chat"]').click(); page.locator('#message').fill('Hello')
-            page.locator('#speak').check()
             page.locator('#send').click(); page.wait_for_function("document.querySelector('#messages').textContent.includes('Hello from FRIDAY')")
-            assert page.evaluate('window.__spoken') == ['Hello from FRIDAY']
             page.locator('#message').fill('Private care reply'); page.locator('#send').click()
             page.wait_for_function("document.querySelector('#messages').textContent.includes('Private care reply stays local.')")
-            assert page.evaluate('window.__spoken') == ['Hello from FRIDAY']
+            assert page.evaluate('window.__spoken') == []
+            page.evaluate("""() => {
+                window.__micTracks = []; window.__played = [];
+                const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+                navigator.mediaDevices.getUserMedia = async constraints => {
+                    const stream = await capture(constraints);
+                    window.__micTracks.push(...stream.getTracks());
+                    return stream;
+                };
+                const start = AudioBufferSourceNode.prototype.start;
+                AudioBufferSourceNode.prototype.start = function (...args) {
+                    window.__played.push(this.buffer.duration);
+                    return start.apply(this, args);
+                };
+            }""")
+            talk = page.locator('#talk')
+
+            def hold(key='Space'):
+                talk.focus()
+                page.keyboard.down(key)
+                page.wait_for_function("document.querySelector('#talk').getAttribute('aria-pressed') === 'true'")
+                page.wait_for_timeout(300)  # Give the fake device enough PCM to encode a clip.
+
+            hold()
+            page.keyboard.up('Space')
+            page.locator('.bubble.friday', has_text='Voice reply 1').wait_for()
+            assert state['voice_clips'][0][1] is False and page.evaluate('window.__played') == []
+            assert page.evaluate("window.__micTracks.every(track => track.readyState === 'ended')")
+            page.locator('#speak').check()
+            talk.scroll_into_view_if_needed()
+            box = talk.bounding_box()
+            point = dict(x=box['x'] + box['width'] / 2, y=box['y'] + box['height'] / 2)
+            touch = context.new_cdp_session(page)
+            touch.send('Input.dispatchTouchEvent', dict(type='touchStart', touchPoints=[point]))
+            page.wait_for_function("document.querySelector('#talk').getAttribute('aria-pressed') === 'true'")
+            page.wait_for_timeout(300)
+            touch.send('Input.dispatchTouchEvent', dict(type='touchEnd', touchPoints=[]))
+            page.locator('.bubble.friday', has_text='Voice reply 2').wait_for()
+            assert state['voice_clips'][1][1] is True
+            page.wait_for_function("window.__played.length === 1 || !document.querySelector('#play-reply').hidden")
+            if page.locator('#play-reply').is_visible():
+                page.locator('#play-reply').click()
+            page.wait_for_function('window.__played.length === 1')
+            assert page.evaluate("window.__micTracks.every(track => track.readyState === 'ended')")
+            hold('Enter')
+            page.keyboard.up('Enter')
+            page.locator('#confirm').wait_for(state='visible')
+            assert page.locator('#confirm-description').inner_text() == 'lock pc'
+            page.locator('#approval-pin').fill('123456'); page.locator('#confirm-form button[type=submit]').click()
+            page.locator('#confirm').wait_for(state='hidden')
+            hold()
+            page.locator('#message').focus()
+            page.keyboard.up('Space')
+            assert page.evaluate("window.__micTracks.every(track => track.readyState === 'ended')")
+            assert len(state['voice_clips']) == 3
+            assert state['chat_texts'] == ['Hello', 'Private care reply'] and page.evaluate('window.__spoken') == []
             page.screenshot(path=str(evidence / 'chat-360.png'), full_page=True)
             page.locator('[data-screen="schedule"]').click()
             page.wait_for_function("document.querySelector('#schedule-list').textContent.includes('Applied Mathematics')")
@@ -337,6 +416,7 @@ def test_phone_at_360px(tmp_path):
             assert page.locator('#presence-state').inner_text() == 'Last known · At desk'
             assert 'Last known estimate.' in page.locator('#presence-reason').inner_text()
             assert page.locator('[data-command="lock_pc"]').is_disabled()
+            assert page.locator('#talk').is_disabled()
             assert page.locator('[data-wellbeing-score="4"]').is_disabled()
             assert page.locator('#view-private-check').is_disabled()
             assert page.locator('#view-goals').is_disabled() and page.locator('#goals-list').inner_text() == ''
@@ -344,6 +424,7 @@ def test_phone_at_360px(tmp_path):
             assert 'care_answer' not in [row['command'] for row in state['queued'].values()]
             assert 'goal_log' not in [row['command'] for row in state['queued'].values()]
             assert 'goal_status' not in [row['command'] for row in state['queued'].values()]
+            assert 'voice_command' not in [row['command'] for row in state['queued'].values()]
             assert page.locator('[data-command="start_focus"]').is_enabled()
             before = state['commands'].count('start_focus')
             page.locator('[data-command="start_focus"]').click()

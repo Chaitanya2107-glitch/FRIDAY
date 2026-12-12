@@ -83,6 +83,8 @@ class Config:
     # Local execution; models understand language and provide conversational replies.
     AI_ASSIST_ONLY: bool = os.getenv("AI_ASSIST_ONLY", "true").lower() == "true"
     FRIDAY_LLM: str = os.getenv("FRIDAY_LLM", "on").strip().lower()
+    FAILURE_LOG_REDACT: bool = os.getenv("FRIDAY_FAILURE_REDACT", "false").lower() == "true"
+    FAILURE_LOG_NAMES: str = os.getenv("FRIDAY_FAILURE_NAMES", "")
     AI_LANGUAGE_ENABLED: bool = os.getenv("AI_LANGUAGE_ENABLED", "true").lower() == "true"
     # Explicit owner-started tasks; generated inputs always require step approval.
     BROWSER_AUTOMATION_ENABLED: bool = os.getenv("BROWSER_AUTOMATION_ENABLED", "true").lower() == "true"
@@ -266,7 +268,9 @@ class Config:
         home = Path.home()
         return [home / "Documents", home / "Desktop", home / "Downloads"]
 
+    VOICE_STT_ENGINE: str = os.getenv("VOICE_STT_ENGINE", "parakeet").strip().lower()
     WHISPER_MODEL: str = os.getenv("WHISPER_MODEL", "small")
+    VOSK_MODEL_PATH: str = os.getenv("VOSK_MODEL_PATH", "").strip()
 
     # ── "Hey Friday" (services/voice/wake.py) ────────────────────────────────
     # Only listened for while switched on (tray menu or Ctrl+Alt+H). A phrase has
@@ -277,9 +281,6 @@ class Config:
 
     def wake_phrases(self) -> list[str]:
         return [p.strip().lower() for p in self.WAKE_PHRASES.split(",") if p.strip()]
-    EDGE_TTS_VOICE: str = os.getenv("EDGE_TTS_VOICE", "en-US-AriaNeural")  # quick to start (the Irish voice lagged 4–7 s)
-    # Used instead when a reply is written in Hindi (Devanagari script)
-    EDGE_TTS_HINDI_VOICE: str = os.getenv("EDGE_TTS_HINDI_VOICE", "hi-IN-SwaraNeural")
     # Evening notification listing saved projects with uncommitted git changes (hour, 0-23; blank = off)
     GIT_REMINDER_HOUR: str = os.getenv("GIT_REMINDER_HOUR", "21")
     # Your section, when a timetable covers several (e.g. II-A): only its classes are read
@@ -288,7 +289,7 @@ class Config:
     JOURNAL_HOUR: str = os.getenv("JOURNAL_HOUR", "22")
     # First day of this semester (YYYY-MM-DD) for "semester wrap-up"; blank = since FRIDAY started logging
     SEMESTER_START: str = os.getenv("SEMESTER_START", "").strip()
-    # Offline voice (Piper, runs on the CPU). Downloaded once into memory/piper/ while online.
+    # Offline Piper model installed under memory/piper/.
     # Voices: https://huggingface.co/rhasspy/piper-voices (e.g. en_US-amy-medium, en_US-ryan-high)
     PIPER_VOICE: str = os.getenv("PIPER_VOICE", "en_US-hfc_female-medium")
 
@@ -463,6 +464,8 @@ class Config:
             errors.append("FILE_SEARCH_RESCAN_MINUTES must be at least 1")
         if not 0 <= self.BRIEFING_AFTER_HOUR <= 23:
             errors.append("BRIEFING_AFTER_HOUR must be an hour from 0 to 23")
+        if self.VOICE_STT_ENGINE not in {"faster-whisper", "parakeet", "vosk"}:
+            errors.append("VOICE_STT_ENGINE must be faster-whisper, parakeet or vosk")
         if not self.wake_phrases():
             errors.append("WAKE_PHRASES needs at least one phrase, like \"hey friday\"")
         if self.WAKE_AUTO_OFF_MINUTES < 1:

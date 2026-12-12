@@ -1,6 +1,7 @@
 """Small private/local handoff to the optional activity plugin."""
 import asyncio
 from contextvars import ContextVar
+import os
 from pathlib import Path
 import re
 
@@ -34,9 +35,45 @@ def current():
     return manager.get_service('activity') if manager else None
 
 
+def approved_foreground() -> dict | None:
+    """A transient foreground sample under the shared Activity title and process exclusions."""
+    from plugins.activity.policy import DEFAULTS
+    from services.activity.log import PASSWORD_MANAGERS, PRIVATE_TITLE
+    from services.plugin_runtime import current_manager
+    from services.plugin_storage import Settings, user_data_dir
+    from services.screen_watch.capture import PRIVATE, foreground
+
+    window = foreground()
+    if not window or window['scope']['pid'] == os.getpid():
+        return None
+    app, title = window['app'], window['title']
+    if (not title.strip() or app in PASSWORD_MANAGERS | {'logonui', 'lockapp', 'credentialuibroker'}
+            or PRIVATE_TITLE.search(title) or PRIVATE.search(title)):
+        return None
+    tracker = current()
+    if tracker is not None:
+        return None if tracker.paused() or tracker.policy.sanitize(app + '.exe', title).private else window
+    manager = current_manager()
+    root = manager.data_root if manager is not None else user_data_dir()
+    prefs = Settings(root / 'plugins' / 'activity' / 'settings.json').get('activity', {})
+    excluded = prefs.get('excluded_processes', DEFAULTS['excluded_processes'])
+    fragments = prefs.get('excluded_title_fragments', DEFAULTS['excluded_title_fragments'])
+    if (app + '.exe' in {str(item).casefold() for item in excluded}
+            or any(str(item).casefold() in title.casefold() for item in fragments)):
+        return None
+    return window
+
+
 async def try_command(text: str, *, remote: bool = False):
+    from services.activity import reconstruct
+    from services.mind import routine
     from services.plugin_runtime import current_manager
     from services.automation.command_words import normalize_command
+    routine_command = routine.match(text)
+    if reconstruct.match(text) is not None or routine_command is not None:
+        _private_turn.set(True)
+        guidance = routine.LOCAL_ONLY if routine_command is not None else reconstruct.LOCAL_ONLY
+        return ActionResult(False, guidance, memory_message=PRIVATE_MEMORY, repeatable=False, speech='')
     manager = current_manager()
     if normalize_command(text) == 'show recent events' and privacy_active():
         # Debug events include app labels too: keep them out of history/cloud TTS.

@@ -313,6 +313,19 @@ def _try_shortcut(message: str) -> dict | None:
     return None
 
 
+_failure_turn = contextvars.ContextVar('command_failure_turn', default=None)
+
+
+def _action_failed(parsed, reason):
+    from services.failure_log import record
+
+    action = str(parsed.get('action', 'unknown action'))
+    turn = _failure_turn.get()
+    if turn:
+        turn[1] = True
+    record(turn[0] if turn else action, 'tool', action, reason)
+
+
 def _execute(parsed: dict, confirmed: bool = False) -> ActionResult | None:
     """Run a parsed intent (see _run_action) and log it for FRIDAY to learn habits from."""
     if _language_source.get() and not _close_target_was_named(parsed, _language_source.get()):
@@ -321,8 +334,10 @@ def _execute(parsed: dict, confirmed: bool = False) -> ActionResult | None:
                                  status='started', public=True)
     try:
         result = _run_action(parsed, confirmed or (telegram_owner.get() and skip_confirmation.get()))
-    except BaseException:
+    except BaseException as error:
         cognition.finish(intention, 'failed')
+        if isinstance(error, Exception):
+            _action_failed(parsed, type(error).__name__)
         raise
     cognition.finish(intention, 'awaiting_confirmation' if is_awaiting_confirmation() else
                      'completed' if result and result.success else 'failed' if result else 'unsupported')
@@ -333,6 +348,8 @@ def _execute(parsed: dict, confirmed: bool = False) -> ActionResult | None:
     if result is not None and not is_awaiting_confirmation():  # "are you sure?" isn't done yet
         activity_log.log_command({"action": parsed["action"]} if parsed.get("action", "").startswith("phone_")
                                  else parsed, result.success)
+    if result is None or not result.success:
+        _action_failed(parsed, result.message if result else 'Unknown or malformed action')
     return result
 
 
@@ -340,13 +357,21 @@ async def try_system_action(message: str, provider_name: str) -> ActionResult | 
     """
     Try to interpret a message as a system command.
     Returns an ActionResult if it was a system command, None otherwise.
-    The reply may get one of FRIDAY's quips (personality.py) — once, not for each step of a routine.
+    The outer turn owns wording for the completed local action.
     """
     from services.mind import character, emotion, writers_room
     from services.remote.context import remote_origin
 
     remote = remote_request.get() or remote_origin.get()
     if commands_run.get() is None:
+        from services import ocr_commands, upgrade
+        from services.study.commands import try_command as try_study
+        for handler in (ocr_commands.try_command, upgrade.try_command, try_study):
+            if local := await handler(message, remote=remote):
+                return local
+        from services.scene_runtime import try_protocol
+        if protocol := await try_protocol(message):
+            return protocol
         from services.mind import graph_commands
         if graph_result := await graph_commands.try_command(message, remote=remote):
             cancel_pending_confirmation()
@@ -388,7 +413,7 @@ async def try_system_action(message: str, provider_name: str) -> ActionResult | 
             return ActionResult(False, "I couldn't save the model setting. Try again, Boss.", repeatable=False)
         return ActionResult(True, f"Model assistance is {mode}, Boss.", repeatable=False)
     from services.health.report import handle as health_command
-    if report := await health_command(message, remote=remote_request.get()):
+    if report := await health_command(message, remote=remote):
         cancel_pending_confirmation()
         return report
     if match := re.fullmatch(r"review reminder ([1-9][0-9]{0,4})", normalize_command(message), re.I):
@@ -428,7 +453,7 @@ async def try_system_action(message: str, provider_name: str) -> ActionResult | 
         activity_plugin.begin_turn()
     if local_activity := await activity_plugin.try_command(message, remote=remote_request.get()):
         return local_activity
-    if commands_run.get() is not None:  # a routine / mode step inside a request: seasoned at the top
+    if commands_run.get() is not None:  # A routine or mode step inside the outer request.
         return await _try_system_action(message, provider_name, _allow_teacher=False)
     from services.phone import commands as phone_commands
     from services.activity import phone_commands as activity_phone
@@ -451,6 +476,8 @@ async def try_system_action(message: str, provider_name: str) -> ActionResult | 
         if remark_kind(message) and not is_awaiting_confirmation():
             return None
     token = commands_run.set([])
+    failure = [message, False]
+    failure_token = _failure_turn.set(failure)
     from services.plugin_runtime import plugin_result, note_builtin
     plugin_token = plugin_result.set(None)
     try:
@@ -467,8 +494,17 @@ async def try_system_action(message: str, provider_name: str) -> ActionResult | 
         if result is not None and result is not plugin_result.get():
             note_builtin(message)
         corrections.note(message, bool(result and result.success and commands_run.get()))
-        return personality.season(result, commands_run.get())
+        if not failure[1] and not remote:
+            from services.failure_log import record
+
+            command = normalize_command(message).casefold().split()
+            if result is None and command and command[0] in words.AI_COMMAND_STARTERS:
+                record(message, 'intent', 'local command parsers and permitted intent routing', 'No supported command matched')
+            elif result is not None and not result.success and not result.computation and not result.memory_message:
+                record(message, 'intent', 'command routing', result.message)
+        return result
     finally:
+        _failure_turn.reset(failure_token)
         plugin_result.reset(plugin_token)
         commands_run.reset(token)
 
@@ -482,6 +518,10 @@ async def _try_correction(message: str, provider_name: str) -> ActionResult | No
     result = await _try_system_action(meant, provider_name)
     if result is None:  # X isn't a command either: let the message go on as usual
         return None
+    if result.success and not remote_request.get():
+        from services.failure_log import record
+
+        record(missed, 'correction', meant, 'Owner corrected the interpretation')
     if result.success and corrections.learn(missed, meant, [parsed for parsed, ok in commands_run.get() if ok]):
         result = result._replace(message=f"{result.message} Noted — next time \"{missed}\" means that.")
     return result
@@ -527,8 +567,8 @@ async def _try_system_action(message: str, provider_name: str, *, _allow_typo: b
         return await try_plugin_command(message)
 
     from services.computation import commands as computation_commands
-    if computation_command := computation_commands.match_command(message):
-        return await asyncio.to_thread(computation_commands.run, computation_command)
+    if computation_commands.match_command(message):
+        return await asyncio.to_thread(computation_commands.run, message)
 
     message = words.rephrase_command(message)
     from services.spotify.dj import match_command as match_dj
@@ -937,6 +977,7 @@ class _WorkspaceStep(NamedTuple):
 async def _understand_command(message: str, provider_name: str) -> ActionResult | None:
     """Translate once, then pass the proposal through every existing local guard."""
     from services.mind.language import understand
+    from services.remote.context import remote_origin
 
     command = await understand(message, provider_name)
     if not command:
@@ -959,6 +1000,12 @@ async def _understand_command(message: str, provider_name: str) -> ActionResult 
     if remote_request.get() and any(isinstance(step, dict) and step.get("action") in NOT_OVER_TELEGRAM for step in steps):
         return ActionResult(False, REMOTE_REFUSAL, repeatable=False)
     if parsed is None and not proposal_plan:
+        if not (remote_request.get() or remote_origin.get()):
+            from services.failure_log import record
+
+            if turn := _failure_turn.get():
+                turn[1] = True
+            record(message, 'intent', 'interpretation checked by local command parsers', 'Unknown command proposal')
         return None  # Leave an unsupported translation to the local reply layer.
     return _ask_first({"type": "system", "action": "confirm_language_command", "command": command, "source": message},
                       f'I understood "{command}". Run it? Reply yes or no.')._replace(speech="")

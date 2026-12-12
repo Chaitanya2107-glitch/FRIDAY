@@ -49,6 +49,7 @@ def live_state(*, now=None, include_mood=True) -> dict:
         from services.mind.dialogue import dialogue
         body = body_state.snapshot(now.timestamp())
         from services.mind.executive import executive
+        from services.phone_signals.context import snapshot as phone_context
         current_mode, idle = moment['mode'], moment['idle']
         return {"activity": categorize("app", activity_log.app) if activity_log.app else "away or unknown",
                 "away": idle >= 60, 'idle_band': 'typing' if idle < 5 else 'present' if idle < 60 else 'away',
@@ -60,7 +61,7 @@ def live_state(*, now=None, include_mood=True) -> dict:
                 "waiting_for_answer": bool(pending and now.timestamp() - pending.get("at", 0) <= talk.ANSWER_SECONDS) or dialogue.awaiting(),
                 "speaking": body["speaking"], "listening": body["listening"], "thinking": body["thinking"],
                 "active_operations": [{"kind": e["kind"], "channel": e["channel"]} for e in cognition.active()],
-                "executive": executive.status()}
+                "executive": executive.status(), "phone": phone_context()}
     except Exception as error:
         logger.debug("Cognition live state unavailable: %s", type(error).__name__)
         return {"state": "partly unavailable"}
@@ -88,6 +89,7 @@ def prompt_section() -> str:
                        "time": datetime.fromtimestamp(event["at"]).strftime("%H:%M:%S"),
                        "content": event["text"][:600] if event["public"] else "[local-only content]"})
     live = live_state()
+    live.pop('phone', None)
     development = live.pop('development', None)
     state = json.dumps(live, ensure_ascii=False)
     from services.mind.workspace import workspace

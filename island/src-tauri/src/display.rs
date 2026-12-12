@@ -2,11 +2,20 @@
 use tauri::{Emitter, Manager, State};
 
 pub fn blocked(runtime: &crate::RuntimeStatus) -> bool {
-    #[cfg(windows)] {
-        let (locked, fullscreen) = crate::hud::visibility();
-        if locked || fullscreen || gaming() { return true; }
+    gate(runtime, visibility())
+}
+
+fn visibility() -> (bool, bool) {
+    #[cfg(windows)] { crate::hud::visibility() }
+    #[cfg(not(windows))] { (false, false) }
+}
+
+fn gate(runtime: &crate::RuntimeStatus, (locked, fullscreen): (bool, bool)) -> bool {
+    if locked || fullscreen || runtime.backend_game_until.is_some_and(|end| std::time::Instant::now() < end) {
+        return true;
     }
-    runtime.backend_game_until.is_some_and(|end| std::time::Instant::now() < end)
+    #[cfg(windows)] { gaming() }
+    #[cfg(not(windows))] { false }
 }
 
 #[tauri::command]
@@ -19,9 +28,8 @@ pub fn display_policy(app: tauri::AppHandle, state: State<'_, crate::AppState>, 
 pub fn refresh(app: &tauri::AppHandle) {
     let state = app.state::<crate::AppState>();
     let mut status = state.runtime.lock().unwrap();
-    let suppressed = blocked(&status);
-    #[cfg(windows)] let (locked, fullscreen) = crate::hud::visibility();
-    #[cfg(not(windows))] let (locked, fullscreen) = (false, false);
+    let (locked, fullscreen) = visibility();
+    let suppressed = gate(&status, (locked, fullscreen));
     if status.display_suppressed == suppressed && status.desktop_locked == locked && status.fullscreen_front == fullscreen { return; }
     status.display_suppressed = suppressed;
     status.desktop_locked = locked;

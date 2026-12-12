@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import ctypes
+from collections.abc import Callable
 from ctypes import wintypes as W
 import os
-from typing import Protocol
+from typing import Protocol, TYPE_CHECKING
 
 import psutil
 
 from .policy import Policy, Sample
+
+if TYPE_CHECKING:
+    from .timeline import WindowDetails
 
 
 class ForegroundProvider(Protocol):
@@ -108,25 +112,33 @@ class WindowsForegroundProvider:
                     and rect.top <= screen.top and rect.right >= screen.right and rect.bottom >= screen.bottom)
 
     def sample(self) -> Sample:
+        return self._sample(None)[0]
+
+    def sample_with_details(self, enrich: Callable[[Sample, str], WindowDetails | None]) -> tuple[Sample, WindowDetails | None]:
+        return self._sample(enrich)
+
+    def _sample(self, enrich: Callable[[Sample, str], WindowDetails | None] | None) -> tuple[Sample, WindowDetails | None]:
         if not self._bind():
-            return Sample()
+            return Sample(), None
         info = LastInput(ctypes.sizeof(LastInput), 0)
         if not self.user.GetLastInputInfo(ctypes.byref(info)):
-            return Sample()  # Fail closed when input-idle state is unavailable.
+            return Sample(), None  # Fail closed when input-idle state is unavailable.
         idle = ((self.kernel.GetTickCount() - info.dwTime) & 0xffffffff) / 1000
-        if idle >= self.policy.number('idle_seconds'):
-            return Sample(idle_seconds=idle)
+        if enrich is None and idle >= self.policy.number('idle_seconds'):
+            return Sample(idle_seconds=idle), None
         hwnd = self.user.GetForegroundWindow()
         if not hwnd:
-            return Sample(idle_seconds=idle)
+            return Sample(idle_seconds=idle), None
         pid, process = self._process(hwnd)
         if process == 'applicationframehost.exe':
             process = self._uwp_process(hwnd, pid)
         if not process:
-            return Sample(idle_seconds=idle)
+            return Sample(idle_seconds=idle), None
         buf = ctypes.create_unicode_buffer(1024)
         try:
             self.user.GetWindowTextW(hwnd, buf, len(buf))
-            return self.policy.sanitize(process, buf.value, idle, self._fullscreen(hwnd))
+            title = buf.value
+            sample = self.policy.sanitize(process, title, idle, self._fullscreen(hwnd))
+            return sample, enrich(sample, title) if enrich is not None and pid != os.getpid() else None
         finally:
             ctypes.memset(ctypes.addressof(buf), 0, ctypes.sizeof(buf))

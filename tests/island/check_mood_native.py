@@ -3,17 +3,17 @@ import ctypes
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import socket
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import httpx
 import psutil
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 MOODS = ['idle', 'happy', 'curious', 'worried', 'alarmed', 'sleepy', 'dozing', 'focused', 'alert', 'celebrating', 'waving']
@@ -25,8 +25,36 @@ def port():
         return sock.getsockname()[1]
 
 
+def check_inner_weather(page, client):
+    surface, orb = page.locator('.surface'), page.locator('.character')
+
+    def change(step):
+        response = client.post('/fixture/inner-weather', json={'step': step})
+        response.raise_for_status()
+        return response.json()['inner_weather']
+
+    for step in ('show', 'brighten'):
+        state = change(step)
+        pose = state['behaviour']
+        expect(orb).to_have_attribute('data-inner-weather', state['label'])
+        expect(surface).to_have_attribute('data-mood', pose['idle_set'])
+        actual = orb.evaluate("""orb => ['color', 'brightness', 'period'].map(name =>
+            getComputedStyle(orb).getPropertyValue('--mochi-weather-' + name).trim())""")
+        assert actual == [pose['glow_color'], str(pose['brightness']), f"{pose['pulse_seconds']:g}s"]
+        if step == 'show':
+            baseline = state
+    assert baseline['label'] == 'content' and state['label'] in ('bright', 'playful')
+    assert all(baseline['behaviour'][key] != pose[key] for key in ('idle_set', 'brightness', 'pulse_seconds'))
+    expect(page.locator('.mood-bubble')).to_be_hidden()
+    change('hide')
+    expect(orb).not_to_have_attribute('data-inner-weather', re.compile('.+'))
+    print(f"Live Inner Weather changed {baseline['label']} to {state['label']} in WebView2.", flush=True)
+    return {'before': baseline['behaviour'], 'after': pose}
+
+
 def main():
-    output = ROOT / 'tasks/mochi-mood/native-check'
+    inner_weather_only = '--inner-weather-only' in sys.argv[1:]
+    output = ROOT / 'tasks/mochi-mood' / ('native-inner-weather' if inner_weather_only else 'native-check')
     output.mkdir(parents=True, exist_ok=True)
     build = ROOT / 'tasks/mochi-mood/builds/candidate'
     binding = json.loads((build / 'source.json').read_text())
@@ -79,16 +107,25 @@ def main():
                     return {port:c.connection.port,api_port:c.connection.api_port,token_matches:c.connection.token===token}; }""", token)
                 print(json.dumps({'native_config': detail, 'expected_port': api_port}), flush=True)
                 surface, orb = page.locator('.surface'), page.locator('.character')
-                expect(orb).to_be_visible()
+                status = page.evaluate("() => window.__TAURI_INTERNALS__.invoke('runtime_status')")
+                receipt['environment'] = {key: status.get(key) for key in
+                                          ['display_suppressed', 'fullscreen_front', 'desktop_locked', 'reduce_motion']}
+                if not inner_weather_only:
+                    expect(orb).to_be_visible()
                 try:
                     expect(surface).to_have_attribute('data-mood', re.compile('idle|dozing|sleepy'), timeout=30000)
                 except Exception:
                     print(json.dumps({'page_errors': errors}), flush=True)
                     raise
+                receipt['checks']['inner_weather'] = check_inner_weather(page, client)
+                if inner_weather_only:
+                    assert not errors, errors
+                    receipt['checks']['orb_visible'] = orb.is_visible()
+                    (output / 'receipt.json').write_text(json.dumps(receipt, indent=2), encoding='utf-8')
+                    browser.close()
+                    return
                 expect(surface).to_have_css('width', '288px')
                 expect(page.locator('.island-row')).to_have_css('height', '32px')
-                status = page.evaluate("() => window.__TAURI_INTERNALS__.invoke('runtime_status')")
-                receipt['environment'] = {key: status.get(key) for key in ['fullscreen_front', 'desktop_locked', 'reduce_motion']}
                 if status.get('fullscreen_front'):
                     expect(surface).to_have_attribute('data-motion-paused', 'true')
                     receipt['checks']['native_fullscreen_suspends'] = True

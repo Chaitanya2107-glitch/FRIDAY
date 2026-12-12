@@ -291,7 +291,9 @@ def test_spoken_event_and_delivery_receipt_commit_together(foundation, monkeypat
     assert 'delivery unconfirmed' in policy.why_last()
 
 
-def test_demo_reaches_authenticated_island_frame_offline(foundation, monkeypatch):
+@pytest.mark.parametrize('etiquette', [False, True])
+@pytest.mark.parametrize('callback', [False, True])
+def test_moment_reaches_authenticated_island_frame_offline(foundation, monkeypatch, etiquette, callback):
     from websockets.asyncio.client import connect
     from websockets.asyncio.server import serve
 
@@ -301,6 +303,8 @@ def test_demo_reaches_authenticated_island_frame_offline(foundation, monkeypatch
     from services.friday_island_server.config import load_config
     from services.friday_island_server.plugins import Registry
     from services.friday_island_server.server import ORIGINS, Bridge
+    from services.mind.etiquette import DesktopInputs
+    from services.mind import bond, jokes
     from services.mind.moments import island_policy
 
     clock, store, bus, settings = foundation
@@ -328,7 +332,31 @@ def test_demo_reaches_authenticated_island_frame_offline(foundation, monkeypatch
     monkeypatch.setattr(chat, 'automation_status', stub)
     monkeypatch.setattr(body, 'body', stub)
     monkeypatch.setattr(system, 'get_runtime_status', lambda: SimpleNamespace(model_dump=dict))
-    policy = island_policy(store=store, bus=bus, settings=settings(demo={'enabled': True, 'interval_minutes': .25}))
+    policy = island_policy(store=store, bus=bus, settings=settings(
+        sensors={'etiquette': etiquette, 'jokes': callback, 'bond': callback},
+        demo={'enabled': not callback, 'interval_minutes': .25}, jokes={'min_gap_hours': 0},
+    ))
+    if callback:
+        monkeypatch.setattr(jokes.personality, 'is_on', lambda: True)
+        ledger = policy.bond
+        ledger.settings = ledger.settings.model_copy(update={'opt_in': {'inside_jokes': True}})
+        with store.connection() as db:
+            profile = ledger._state(db)
+            profile.update(active_days=24, scores=ledger.settings.tiers[3].minimum | {'care_license': 0.})
+            store.set(bond.SOURCE, 'state', profile, db=db)
+        policy.jokes.context = lambda _: jokes.Context(project='test')
+        policy.jokes.observe('the cursed one')
+        policy.jokes.observe('haha')
+    if etiquette:
+        policy.etiquette.sampler = lambda now: DesktopInputs(idle_seconds=20)
+    from services.mind import emotion
+    from services.mind.inner_weather import InnerWeather, load_settings
+
+    weather = InnerWeather(store, bus, load_settings())
+    initial_mood = weather.tick()
+    monkeypatch.setattr(emotion, 'inner_weather', (weather, None))
+    monkeypatch.setattr('services.plugin_runtime.current_manager', lambda: None)
+    monkeypatch.setattr('services.quiet_mode.enabled', lambda: False)
     path = store.path.with_name('island.json')
     token = load_config(path).connection.token
     bridge = Bridge(path=path, registry=Registry([]), runtime=runtime.FridayRuntime(moments=policy))
@@ -346,15 +374,46 @@ def test_demo_reaches_authenticated_island_frame_offline(foundation, monkeypatch
                             return message
 
                 assert (await frame('handshake'))['ok']
-                assert (await frame('runtime_state'))['events'] == []
+                first = await frame('runtime_state')
+                assert first['events'] == []
+                assert first['inner_weather']['label'] == initial_mood.label
                 assert (await frame('runtime_state'))['events'] == []  # First tick schedules the demo.
+                weather.record('praise')
+                weather.record('praise')
                 clock.advance(seconds=15)
-                notices = (await frame('runtime_state'))['events']
+                changed_mood = weather.tick()
+                if callback:
+                    assert await asyncio.to_thread(policy.jokes.tick)
+                live = await frame('runtime_state')
+                assert live['inner_weather']['label'] == changed_mood.label != initial_mood.label
+                assert live['inner_weather']['behaviour']['idle_set'] != first['inner_weather']['behaviour']['idle_set']
+                notices = live['events']
                 assert len(notices) == 1
-                assert notices[0]['text'] == 'The offline moments demo reached Island.'
-                assert notices[0]['kind'] == 'notification' and notices[0]['transient'] is True
+                if callback:
+                    assert 'the cursed one' in notices[0]['text']
+                else:
+                    assert notices[0]['text'] == 'The offline moments demo reached Island.'
+                assert notices[0]['kind'] == ('moment' if etiquette else 'notification') and notices[0]['transient'] is True
                 assert notices[0]['at'] == clock.now().timestamp()
+                if etiquette:
+                    notice = notices[0]
+                    assert notice['level'] == 2 and notice['expires_at'] > notice['at']
+                    for outcome in ('shown', 'dismissed'):
+                        await ws.send(json.dumps({'v': 1, 'type': 'runtime_action', 'id': outcome, 'action': 'moment_feedback',
+                                                  'value': f"{notice['proposal_id']}:{outcome}"}))
+                        assert (await frame('runtime_action'))['ok']
+                    clock.advance(seconds=policy.etiquette.settings.display_seconds[1])
+                    assert all(row['kind'] != 'moment' for row in events.snapshot(since=0, now=clock.now().timestamp())['events'])
 
     asyncio.run(asyncio.wait_for(check(), timeout=10))
-    assert [row['topic'] for row in bus.replay()] == ['moment.proposed', 'moment.spoken']
-    assert 'configured demo interval elapsed' in policy.why_last()
+    expected = ['moment.presented', 'moment.feedback'] if etiquette else ['moment.spoken']
+    assert [row['topic'] for row in bus.replay() if row['topic'].startswith('moment.')] == ['moment.proposed', *expected]
+    if callback:
+        clock.advance(minutes=1)
+        policy.jokes.tick()
+        [learned] = jokes.list_jokes(store)
+        assert learned.uses == 1
+        assert learned.failures == int(etiquette)
+        assert 'project, hour matched' in policy.why_last()
+    else:
+        assert 'configured demo interval elapsed' in policy.why_last()

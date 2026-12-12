@@ -18,6 +18,7 @@ from core.config import config
 from core.errors import ProviderError
 from core.logger import logger
 from providers.base_provider import Message
+from providers.policy import voice_local
 from services.automation.command_tools import COMMAND_ROUTER_PROMPT, build_tools, tool_call_to_action
 from services.automation.clipboard_history import clipboard_history
 from services.automation import command_cache, command_words as words, routines
@@ -72,6 +73,11 @@ def _run_action(parsed: dict, confirmed: bool = False) -> ActionResult | None:
     logger.info(f"System action detected: {action}")
     if action in intent.NOT_OVER_TELEGRAM and intent.remote_request.get():
         return ActionResult(False, intent.REMOTE_REFUSAL)
+    if voice_local.get() and (
+        action in {"search_chrome", "send_whatsapp", "play_song", "queue_song", "play_collection"}
+        or action == "open_url" and parsed.get("url") not in words.SITES.values()
+    ):
+        return ActionResult(False, "Type those details in the command bar to send them to an online service.")
 
     try:
         from services.remote import phone_approvals

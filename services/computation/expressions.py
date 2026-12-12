@@ -21,7 +21,8 @@ def variable(name: str) -> sp.Symbol:
     return SYMBOLS[name]
 
 
-def parse(source: str, *, lists: bool = False, infinity: bool = False, preserve: bool = False):
+def parse(source: str, *, lists: bool = False, infinity: bool = False, preserve: bool = False, names=None):
+    names = SYMBOLS if names is None else names
     source = source.strip().replace("^", "**").replace("\u2212", "-").replace("\u00d7", "*")
     if not source or len(source) > 512:
         raise ValueError("Expressions must contain 1-512 characters.")
@@ -45,8 +46,8 @@ def parse(source: str, *, lists: bool = False, infinity: bool = False, preserve:
                 raise ValueError("Use ordinary decimal numeric literals.")
             return sp.Rational(literal)
         if isinstance(node, ast.Name):
-            if node.id in SYMBOLS:
-                return SYMBOLS[node.id]
+            if node.id in names:
+                return names[node.id]
             if node.id in CONSTANTS and (infinity or node.id != "oo"):
                 return CONSTANTS[node.id]
             raise ValueError(f"Unknown symbol: {node.id}.")
@@ -104,15 +105,15 @@ def finite(value, *, numeric=False):
     return value
 
 
-def vector(source: str) -> sp.Matrix:
-    values = parse(source, lists=True)
+def vector(source: str, *, parser=parse) -> sp.Matrix:
+    values = parser(source, lists=True)
     if not isinstance(values, list) or not 1 <= len(values) <= 16 or any(isinstance(v, list) for v in values):
         raise ValueError("Use a vector of 1-16 scalar entries, e.g. [1,2,3].")
     return sp.Matrix([finite(v, numeric=True) for v in values])
 
 
-def matrix(source: str) -> sp.Matrix:
-    rows = parse(source, lists=True)
+def matrix(source: str, *, parser=parse) -> sp.Matrix:
+    rows = parser(source, lists=True)
     if (not isinstance(rows, list) or not 1 <= len(rows) <= 6
             or not all(isinstance(row, list) and 1 <= len(row) <= 6 for row in rows)
             or len({len(row) for row in rows}) != 1):

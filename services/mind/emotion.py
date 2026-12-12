@@ -9,7 +9,7 @@ import sqlite3
 import time
 from datetime import date, datetime, timedelta
 
-from core.alive_events import EventName, OwnerMessage, OwnerSignal
+from core.alive_events import EventName, OwnerMessage, OwnerSignal, Sensor
 from core.logger import logger
 from services import settings_store
 from services.event_bus import event_bus
@@ -40,6 +40,129 @@ _STRESS = re.compile(
 _PRAISE = re.compile(r"(?:nice work|good job|(?:thanks|thank you),? friday|that helped|you're amazing)(?:[ .!,]|$)", re.I)
 _CORRECTION = re.compile(r"(?:that's wrong|you got that wrong|(?:(?:no|actually),? )?i meant\b|no,? i said\b)", re.I)
 _RECEIPTS = ("focus.done", "workspace.task_completed")
+_INNER_WEATHER_SENSORS = {
+    "praise": Sensor.AFFECT, "correction": Sensor.AFFECT, "owner_stressed": Sensor.AFFECT,
+    "task_finished": Sensor.TASK, "exam_close": Sensor.TASK,
+    "long_absence": Sensor.ACTIVITY, "late_night": Sensor.ACTIVITY, "low_battery": Sensor.ACTIVITY,
+}
+inner_weather = None
+
+
+def prepare_inner_weather(policy, world=None):
+    from services.mind import character
+    from services.mind.inner_weather import InnerWeather, load_settings
+    from services.mind.inner_weather_inputs import DaySignals
+
+    settings = load_settings()
+    signals = DaySignals(policy.bus, settings, world=world.mood_input if world is not None else None)
+    if policy.bus.sensor_enabled(Sensor.RESIDUE):
+        from services.mind.emotional_residue import EmotionalResidue, load_settings as residue_settings
+
+        try:
+            banter = policy.bond.banter_allowed if policy.bond is not None else lambda: False
+            policy.residue = EmotionalResidue(policy, residue_settings(), banter_allowed=banter)
+            if policy.bond is not None:
+                policy.bond.residue = policy.residue
+        except (OSError, ValueError, sqlite3.Error) as error:
+            logger.warning('Emotional residue startup unavailable (%s)', type(error).__name__)
+    model = InnerWeather(policy.store, policy.bus, settings, traits=lambda: character.snapshot()['traits'],
+                         inputs=signals.read, submit=policy.submit, residue=policy.residue)
+    model.tick()
+    return model, signals
+
+
+def stop_inner_weather(session):
+    global inner_weather
+    if inner_weather is session:
+        inner_weather = None
+
+
+def local_inner_weather():
+    active = inner_weather
+    if active is None:
+        return None
+    from services.automation.intent import remote_request
+    from services.remote.context import remote_origin
+
+    if not (remote_request.get() or remote_origin.get()):
+        return active[0]
+    return None
+
+
+def mood_behaviour():
+    model = local_inner_weather()
+    return model.behaviour() if model is not None else None
+
+
+def residue_held(now):
+    model = local_inner_weather()
+    if model is None or model.residue is None:
+        return False
+    with model.store.connection() as db:
+        return model.residue.holding(db, now.timestamp())
+
+
+def note_suggestion(ident, outcome):
+    model = local_inner_weather()
+    if model is not None and model.residue is not None:
+        try:
+            model.residue.suggestion(ident, outcome)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            logger.debug('Residue suggestion unavailable (%s)', type(error).__name__)
+
+
+async def observe_owner_interaction(text, *, interrupted=False):
+    from services.mind.bond import local_ledger
+
+    model = local_inner_weather()
+    ledger = local_ledger()
+    if (model is None or model.residue is None) and ledger is None:
+        return False
+    from services.mind import care_safeguard, cognition_commands
+    from services.screen_watch.commands import local_request
+
+    if (not local_request.get() or care_safeguard.matches(text)
+            or cognition_commands.match_command(text) in {'inner_weather', 'residue_why', 'bond_status'}):
+        return False
+
+    def observe():
+        if ledger is not None:
+            try:
+                ledger.note_turn(text, interrupted=interrupted, stressed=is_stress_statement(text))
+            except (OSError, ValueError, sqlite3.Error) as error:
+                logger.debug('Bond observation unavailable (%s)', type(error).__name__)
+        if model is None or model.residue is None:
+            return False
+        try:
+            result = model.residue.note(text, interrupted=interrupted)
+        except (OSError, ValueError, sqlite3.Error) as error:
+            logger.debug('Residue classification unavailable (%s)', type(error).__name__)
+            return False
+        if result is None or not result.quiet:
+            return False
+        try:
+            model.refresh_residue()
+        except (OSError, ValueError, sqlite3.Error) as error:
+            logger.debug('Residue mood refresh unavailable (%s)', type(error).__name__)
+        return True
+
+    return await asyncio.to_thread(observe)
+
+
+def mood_prosody():
+    model = local_inner_weather()
+    mood = model.published if model is not None else None
+    if mood is not None:
+        behaviour = model.settings.behaviour[mood.label]
+        return behaviour.voice_pace, model.settings.voice_styles[behaviour.voice_style]
+    return None
+
+
+def note_weather(code):
+    if model := local_inner_weather():
+        active = inner_weather
+        if active is not None and active[0] is model:
+            active[1].note_weather(code, model.store.clock.now())
 
 
 def storage_path():
@@ -100,6 +223,19 @@ def snapshot(now=None, *, daily_rhythm=None):
         from services.mind import rhythm
         daily_rhythm = rhythm.current(now if isinstance(now, datetime) else datetime.fromtimestamp(stamp))
     levels['tiredness'] = max(levels['tiredness'], daily_rhythm['tiredness'])
+    model = local_inner_weather()
+    residue_rules = model.residue.settings if model is not None and model.residue is not None else None
+    withdrawn = False
+    if residue_rules is not None:
+        try:
+            with model.store.connection() as db:
+                residue = model.residue.reading(db, model.store.clock.now().timestamp() if now is None else stamp,
+                                                model.settings.slow_tau)
+            withdrawn = residue.hurt >= residue_rules.withdrawal_threshold
+            for key, weight in zip(('valence', 'arousal', 'warmth'), residue_rules.fast_weights, strict=True):
+                levels[key] = _bounded(levels[key] + residue.fast * weight)
+        except (OSError, sqlite3.Error) as error:
+            logger.debug('Residue tone unavailable (%s)', type(error).__name__)
     valence, arousal = levels["valence"], levels["arousal"]
     stressed = stamp - stress_at < 2 * HALF_LIFE_SECONDS
     if return_at is not None and stamp - return_at >= WELCOME_SECONDS:
@@ -118,10 +254,15 @@ def snapshot(now=None, *, daily_rhythm=None):
         band = "neutral"
         face = "curious" if levels["curiosity"] >= .525 else "happy" if levels["warmth"] >= .65 else "idle"
     chatty = min(.25, arousal) if band in {"calm", "focused"} else _bounded(arousal + (valence - .54))
+    if band not in {"calm", "focused"} and (behaviour := mood_behaviour()):
+        chatty = _bounded(chatty * behaviour.chattiness)
+    if withdrawn:
+        chatty = min(chatty, residue_rules.chatty_cap)
     drives = {key: round(levels[key], 6) for key in ("curiosity", "wanting_to_help", "tiredness", "glad_you_are_back")}
     return {key: round(levels[key], 6) for key in ("valence", "arousal", "warmth", "curiosity")} | {
         "drives": drives, "band": band, "owner_stressed": stressed, "chatty": round(chatty, 6), "face": face,
         "return_at": return_at,
+        **({'residue_withdrawn': withdrawn} if residue_rules is not None else {}),
     }
 
 
@@ -163,6 +304,11 @@ def record(kind, now=None, *, occurrence=None, gap=0):
     except (OSError, ValueError):
         logger.debug("Persona event storage unavailable")
         return False
+    if model := local_inner_weather():
+        try:
+            model.record(kind, sensor=_INNER_WEATHER_SENSORS[kind])
+        except (OSError, sqlite3.Error, ValueError) as error:
+            logger.warning("Inner Weather event unavailable (%s)", type(error).__name__)
     return True
 
 

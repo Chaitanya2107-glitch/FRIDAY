@@ -127,6 +127,73 @@ def test_dedupe_is_per_device_and_conflicts_rollback(tmp_path):
     assert store.status('a')['stored_events'] == 0 and store.status('b')['stored_events'] == 1
 
 
+def test_context_ingestion_moments_and_kill_switch(remote, monkeypatch):
+    from types import SimpleNamespace
+
+    from services.briefing_context import battery
+    from services.event_bus import event_bus
+    from services.phone_signals import context
+    from services.phone_signals.remote import store
+
+    rules = dict(enabled=True, allowed_categories=[0], distraction_seconds=60,
+                 sample_fresh_seconds=75, usage_gap_seconds=5, low_battery_percent=5, urgency=.45, return_urgency=.25)
+    monkeypatch.setattr(context, 'settings', lambda: rules)
+    scoped(remote)
+    path = '/remote/v1/phone/events'
+    device = remote.device['id']
+    source = store(remote.service)
+    monkeypatch.setattr(context, 'local_source', lambda: (source, device, rules) if rules['enabled'] else None)
+    monkeypatch.setattr(context, 'task_open', lambda: True)
+    monkeypatch.setattr(battery.__module__ + '.battery', lambda: {'plugged': True})
+    proposed = []
+    policy = SimpleNamespace(push=None, submit=lambda *candidates: proposed.extend(candidates))
+    start = remote.now[0]
+
+    def signal(kind, payload, index):
+        return row(remote, kind, payload, f'context_event_{index:08}')
+
+    def send_signals(*rows):
+        return send(remote, path, batch(remote, list(rows)))
+
+    near = signal('wifi_proximity', {'near': True, 'since': start}, 1)
+    raw = json.dumps(batch(remote, [near]), separators=(',', ':')).encode()
+    unknown = dict(remote.device, id='unknown_device')
+    assert remote.client.post(path, content=raw, headers=remote.signed('POST', path, raw, device=unknown)).status_code == 404
+    assert send_signals(near).json()['stored'] == 1
+    context.tick(policy)
+    assert context.snapshot()['proximity'] == 'near'
+    assert not proposed
+
+    remote.now[0] += 60
+    away = signal('wifi_proximity', {'near': False, 'since': remote.now[0]}, 2)
+    app = signal('app_category', {'category': 0, 'start': start, 'end': remote.now[0]}, 3)
+    counts = signal('notification_counts', {'counts': {'0': 2, '1': 3}}, 4)
+    assert send_signals(away, app, counts).json()['stored'] == 3
+    assert event_bus.recent('phone.notification_counts')[-1]['payload']['counts'] == {'0': 2}
+    assert send_signals(dict(app, payload=dict(app['payload'], package='secret'))).status_code == 404
+    context.tick(policy)
+    context.tick(policy)
+    assert [candidate.feature for candidate in proposed] == ['phone_leaving', 'phone_distraction']
+    assert context.snapshot()['phone_attention'] == 1
+
+    remote.now[0] += 120
+    assert send_signals(signal('wifi_proximity', {'near': False, 'since': start + 60}, 5)).status_code == 200
+    context.tick(policy)
+    assert context.snapshot()['away_duration'] == 2
+    remote.now[0] += 61
+    assert send_signals(signal('wifi_proximity', {'near': True, 'since': start + 240}, 6)).status_code == 200
+    assert send(remote, '/remote/v1/phone/heartbeat', dict(
+        battery=dict(level=5, charging=False), app_version='test', last_sync=0,
+        signals=['battery', 'wifi_proximity'])).status_code == 200
+    context.tick(policy)
+    assert [candidate.feature for candidate in proposed[-2:]] == ['phone_returning', 'phone_battery']
+    assert '3 minutes' in proposed[-2].text
+
+    rules['enabled'] = False
+    assert send_signals(signal('wifi_proximity', {'near': False}, 7)).json()['stored'] == 0
+    assert context.snapshot() is None
+
+
 def test_phone_data_requested_scope_is_explicit_and_persisted(remote):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec

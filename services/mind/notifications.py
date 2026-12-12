@@ -378,7 +378,8 @@ async def dispatch(batch: Batch) -> bool:
         speech_id = await asyncio.to_thread(budget.decide, now, candidate.kind, candidate.text,
             reason=candidate.reason or 'A proactive notice was approved.', evidence=evidence,
             source=f'notice:{event}' if event else None, public=candidate.public,
-            context=current.get('life_state', {}).get('context'))
+            context=current.get('life_state', {}).get('context'),
+            respect_residue=not candidate.urgent and candidate.kind not in NON_CONVERSATIONAL)
         if speech_id is None:
             cognition.finish(event, 'suppressed')
             await _followup_result(candidate, event, 'withheld', batch.now)

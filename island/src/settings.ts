@@ -6,7 +6,9 @@ import { hudSettings } from './hud-settings';
 import type { Config, NativeStatus, OpenAction, Pin, Project } from './types';
 import type { Apps } from './apps';
 
-type Section = 'appearance' | 'apps' | 'projects' | 'hotkeys' | 'connection' | 'hud';
+type Section = 'appearance' | 'apps' | 'projects' | 'hotkeys' | 'connection' | 'hud' | 'world' | 'alive';
+type WorldAction = 'world_settings' | 'world_city' | 'world_weather' | 'world_notices';
+type AliveAction = 'alive_settings' | 'alive_save' | 'moment_history';
 interface Host {
   config: () => Config;
   save: (next: Config) => Promise<void>;
@@ -17,6 +19,8 @@ interface Host {
   apps: Apps;
   restart?: () => Promise<unknown>;
   pluginRequest: (path: string, method?: string, body?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  worldRequest: (action: WorldAction, value?: string) => Promise<Record<string, unknown>>;
+  aliveRequest: (action: AliveAction, value?: string) => Promise<Record<string, unknown>>;
 }
 export function button(label: string, glyph: string, action: () => unknown, className = 'icon-button'): HTMLButtonElement {
   const node = el('button', className);
@@ -52,6 +56,8 @@ export class Settings {
   private editor?: Project;
   private confirmRemove?: string;
   private favourites?: HTMLElement;
+  private worldSummary?: HTMLElement;
+  private worldZone = 'UTC';
   constructor(private root: HTMLElement, private host: Host) {}
 
   async persist(next: Config) {
@@ -65,7 +71,7 @@ export class Settings {
     this.root.replaceChildren();
     if (this.editor) { this.renderProjectEditor(this.editor); return; }
     const nav = el('div', 'settings-nav');
-    for (const [key, label] of [['appearance', 'Look'], ['apps', 'Pinned apps'], ['projects', 'Projects'], ['hud', 'HUD'], ['hotkeys', 'Hotkeys'], ['connection', 'Connection']] as const) {
+    for (const [key, label] of [['appearance', 'Look'], ['alive', 'Alive'], ['world', 'World'], ['apps', 'Pinned apps'], ['projects', 'Projects'], ['hud', 'HUD'], ['hotkeys', 'Hotkeys'], ['connection', 'Connection']] as const) {
       const node = el('button', this.section === key ? 'selected' : '', label);
       node.onclick = () => { this.section = key; this.render(); };
       nav.append(node);
@@ -95,6 +101,10 @@ export class Settings {
       this.root.append(el('p', 'muted', this.host.status().reduce_motion ? 'Windows reduced motion is on.' : 'Animations follow Windows motion preferences.'));
     } else if (this.section === 'hud') {
       void hudSettings(this.root, this.host.pluginRequest);
+    } else if (this.section === 'alive') {
+      void this.renderAlive();
+    } else if (this.section === 'world') {
+      void this.renderWorld();
     } else if (this.section === 'apps') {
       this.root.append(el('p', 'muted', 'Your first eight visible apps appear in Peek. Drag to reorder.'));
       this.favourites = el('div', 'favourites-list'); this.root.append(this.favourites);
@@ -132,9 +142,136 @@ export class Settings {
   }
 
   connectionChanged() {
+    if (this.section === 'world' && this.worldSummary?.isConnected) this.render();
+    if (this.section === 'alive' && this.root.querySelector('.alive-panel')) this.render();
     if (this.section !== 'connection') return;
     const label = this.root.querySelector('.connection-label');
     if (label) label.textContent = this.host.online() ? '● FRIDAY connected' : '○ FRIDAY offline';
+  }
+  private async renderAlive() {
+    const panel = el('div', 'alive-panel');
+    const status = el('p', 'muted', this.host.online() ? 'Loading Alive settings…' : 'Connect FRIDAY to view Alive settings.');
+    status.setAttribute('role', 'status');
+    panel.append(status);
+    this.root.append(panel);
+    if (!this.host.online()) return;
+    const request = async (action: AliveAction, value?: string) => {
+      const result = await this.host.aliveRequest(action, value);
+      if (result.ok !== true) throw Error(String(result.text ?? 'The Alive request failed.'));
+      return result;
+    };
+    try {
+      const result = await request('alive_settings');
+      const prefs = result.preferences as { chattiness: number; intimacy: number; quiet_day: boolean };
+      const chat = input(String(prefs.chattiness * 100), 'range');
+      const intimacy = input(String(prefs.intimacy * 100), 'range');
+      const quiet = input('', 'checkbox');
+      quiet.checked = prefs.quiet_day;
+      const save = textButton('Save Alive settings', async () => {
+        save.disabled = true;
+        try {
+          await request('alive_save', JSON.stringify({
+            chattiness: chat.valueAsNumber / 100, intimacy: intimacy.valueAsNumber / 100, quiet_day: quiet.checked,
+          }));
+          status.textContent = 'Alive settings saved.';
+        } catch (error) { status.textContent = String(error); }
+        finally { save.disabled = false; }
+      }, 'settings');
+      const count = input('10', 'number');
+      count.min = '1'; count.max = '100'; count.required = true;
+      const records = el('div');
+      records.setAttribute('aria-live', 'polite');
+      const load = async () => {
+        if (!count.reportValidity()) return;
+        refresh.disabled = true;
+        try {
+          const data = await request('moment_history', count.value);
+          const rows = data.decisions as Array<{ id: number; at: number; score: number; action: string;
+            delivery: string | null; explanation: string; inputs: Record<string, unknown>; filters: Record<string, string> }>;
+          records.replaceChildren();
+          if (!rows.length) records.append(el('p', 'muted', 'No moment decisions recorded.'));
+          for (const row of rows) {
+            const entry = el('details');
+            const time = new Date(row.at * 1000).toLocaleString();
+            const heading = el('summary', '', `#${row.id} · ${row.inputs.feature} · ${row.action}${row.delivery ? ' / ' + row.delivery : ''} · ${time}`);
+            const evidence = el('pre', 'muted', JSON.stringify({ score: row.score, inputs: row.inputs, filters: row.filters }, null, 2));
+            evidence.style.whiteSpace = 'pre-wrap';
+            evidence.style.overflowWrap = 'anywhere';
+            entry.append(heading, el('p', '', row.explanation), evidence);
+            records.append(entry);
+          }
+        } catch (error) { records.textContent = String(error); }
+        finally { refresh.disabled = false; }
+      };
+      const refresh = textButton('Refresh decisions', load, 'back');
+      status.textContent = '';
+      panel.append(field('Chattiness', chat, 'Scales optional messages and the daily budget.'),
+        field('Intimacy', intimacy, 'Limits how personal unsolicited moments can be.'),
+        field('Quiet day', quiet, 'Pause optional messages until you turn this off.'), save,
+        el('h3', '', 'Moment decisions'), field('Recent decisions to show', count), refresh, records);
+      if (panel.isConnected) await load();
+    } catch (error) { status.textContent = String(error); }
+  }
+  private async renderWorld() {
+    const panel = el('div');
+    const summary = el('p', 'muted', this.host.online() ? 'Loading world settings…' : 'Connect FRIDAY to choose your city.');
+    this.root.append(panel);
+    panel.append(summary);
+    this.worldSummary = summary;
+    if (!this.host.online()) return;
+    const render = (data: Record<string, unknown>) => {
+      if (data.ok !== true || typeof data.city !== 'string' || !Array.isArray(data.cities))
+        throw Error(typeof data.text === 'string' ? data.text : 'World settings are unavailable.');
+      const options = data.cities.filter((pair): pair is [string, string] => Array.isArray(pair) && pair.length === 2
+        && typeof pair[0] === 'string' && typeof pair[1] === 'string' && pair[0].length <= 64 && pair[1].length <= 64);
+      if (!options.some(([key]) => key === data.city)) throw Error('The saved city is unavailable.');
+      if (!panel.isConnected) return;
+      this.worldZone = typeof data.timezone === 'string' ? data.timezone : 'UTC';
+      const city = select(data.city, options);
+      const weather = input('', 'checkbox'); weather.checked = data.weather === true;
+      const notices = input('', 'checkbox'); notices.checked = data.notices === true;
+      notices.disabled = data.notices_allowed !== true;
+      const update = async (action: WorldAction, value: string) => {
+        city.disabled = weather.disabled = notices.disabled = true;
+        try { render(await this.host.worldRequest(action, value)); }
+        catch (error) {
+          city.value = String(data.city); weather.checked = data.weather === true; notices.checked = data.notices === true;
+          this.host.message(String(error), true);
+        } finally { city.disabled = weather.disabled = false; notices.disabled = data.notices_allowed !== true; }
+      };
+      city.onchange = () => void update('world_city', city.value);
+      weather.onchange = () => void update('world_weather', weather.checked ? 'on' : 'off');
+      notices.onchange = () => void update('world_notices', notices.checked ? 'on' : 'off');
+      panel.replaceChildren(field('City', city), field('Online weather', weather, 'Open-Meteo receives only the selected city’s coordinates.'),
+        field('World notices', notices, data.notices_allowed === true ? 'Uses Bond and interruption settings.' : 'Enable sensors.world_state in your local alive config.'), summary);
+      this.updateWorld(data.world);
+    };
+    try { render(await this.host.worldRequest('world_settings')); }
+    catch (error) { summary.textContent = String(error).replace(/^Error: /, ''); }
+  }
+  updateWorld(value: unknown) {
+    if (!this.worldSummary?.isConnected || !value || typeof value !== 'object') return;
+    const world = value as Record<string, unknown>;
+    const sun = world.sun as Record<string, unknown> | undefined;
+    let formatter: Intl.DateTimeFormat;
+    try { formatter = new Intl.DateTimeFormat(undefined, { timeZone: this.worldZone, hour: 'numeric', minute: '2-digit' }); }
+    catch { return; }
+    const parts = [];
+    for (const [key, label] of [['dawn', 'Dawn'], ['sunrise', 'Sunrise'], ['sunset', 'Sunset'], ['dusk', 'Dusk']] as const) {
+      const stamp = sun?.[key];
+      if (typeof stamp === 'number' && Number.isFinite(stamp) && Math.abs(stamp) <= 8.64e12)
+        parts.push(`${label} ${formatter.format(stamp * 1000)}`);
+    }
+    if (typeof world.daylight_left_seconds === 'number' && world.daylight_left_seconds > 0)
+      parts.push(`${Math.ceil(world.daylight_left_seconds / 60)} min of daylight left`);
+    if (typeof world.moon_phase === 'string' && /^[a-z_]{1,24}$/.test(world.moon_phase))
+      parts.push(`Moon ${world.moon_phase.replaceAll('_', ' ')}`);
+    if (typeof world.event_name === 'string' && world.event_name.length <= 64) parts.push(world.event_name);
+    if (typeof world.temperature_c === 'number' && Number.isFinite(world.temperature_c) && typeof world.weather_label === 'string'
+        && world.weather_label.length <= 64)
+      parts.push(`${Math.round(world.temperature_c)}°C ${world.weather_label}${world.weather_source === 'cached' ? ' (cached)' : ''}`);
+    else if (world.weather_source === 'offline') parts.push('Forecast unavailable');
+    this.worldSummary.textContent = parts.join(' · ');
   }
   private renderList(kind: 'pins' | 'projects', target = this.root) {
     const config = this.host.config();

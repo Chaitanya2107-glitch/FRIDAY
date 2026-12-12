@@ -1,4 +1,4 @@
-"""Only canonical process/site labels cross the native sampling boundary."""
+"""Canonical foreground categories and shared privacy exclusions."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,7 +10,7 @@ import threading
 CATEGORIES = {'study', 'coding', 'entertainment', 'social', 'games', 'communication', 'system', 'other'}
 DEFAULTS = {
     'poll_seconds': 2, 'idle_seconds': 120, 'site_labels': True, 'retention_days': 90,
-    'paused': False, 'pause_in_private_scene': True,
+    'paused': False, 'pause_in_private_scene': True, 'timeline_enabled': False,
     'excluded_processes': ['1password.exe', 'bitwarden.exe', 'keepass.exe', 'keepassxc.exe', 'dashlane.exe',
                            'nordpass.exe', 'enpass.exe', 'keeper.exe', 'lastpass.exe', 'roboform.exe',
                            'banking.exe', 'bank.exe', 'yono.exe', 'icicibank.exe', 'sbiyono.exe'],
@@ -99,10 +99,11 @@ class Policy:
         value = self.values.get(key, DEFAULTS[key])
         return float(value) if type(value) in {int, float} and minimum <= value <= maximum else float(DEFAULTS[key])
 
-    def update(self, key, value):
+    def update(self, key, value, **extra):
         with self.lock:
             current = self.api.settings.get('activity', {})
             current[key] = value
+            current.update(extra)
             self.api.settings.set('activity', current)
             self.values = {**DEFAULTS, **current}
 
@@ -112,6 +113,21 @@ class Policy:
         overrides = dict(self.values.get('category_overrides', {}))
         overrides[name.strip().casefold()] = category
         self.update('category_overrides', overrides)
+
+    def timeline_denied(self, process: str, text: str) -> bool:
+        from services.activity.log import PASSWORD_MANAGERS, PRIVATE_TITLE
+        from services.screen_watch.capture import PRIVATE
+
+        excluded = self.values.get('excluded_processes', DEFAULTS['excluded_processes'])
+        fragments = self.values.get('excluded_title_fragments', DEFAULTS['excluded_title_fragments'])
+        name = process.casefold().removesuffix('.exe')
+        return bool(
+            name in PASSWORD_MANAGERS | {'logonui', 'lockapp', 'credentialuibroker'}
+            or name in {str(item).casefold().removesuffix('.exe') for item in (*DEFAULTS['excluded_processes'], *excluded)}
+            or PRIVATE_TITLE.search(text) or PRIVATE.search(text)
+            or any(str(part).casefold() in text.casefold()
+                   for part in (*DEFAULTS['excluded_title_fragments'], *fragments) if part)
+        )
 
     def sanitize(self, process: str, title: str, idle_seconds=0, fullscreen=False) -> Sample:
         process = process.lower()

@@ -10,12 +10,12 @@ import { HudController } from './hud-controller';
 import { BootAnimation } from './boot';
 import { MochiDisplay } from './mochi-display';
 import { ReplySurface } from './reply-surface';
-import { briefingCard } from './plugin-card';
+import { briefingCard, pluginCard } from './plugin-card';
 import { SceneState } from './scene-state';
 import { PresenceDisplay } from './presence-display';
 import { matchesDismiss } from './hotkeys';
 import { displayMode, restoredMode } from './display-policy';
-import { nativeCommand } from './command-routing';
+import { activityCommand, nativeCommand } from './command-routing';
 import { FeatureLibrary } from './feature-library';
 import { Dictation } from './dictation';
 import { isFileReference, resolveSlash, slashSuggestions } from './slash-commands';
@@ -33,6 +33,10 @@ const surface = el('section', 'surface'); surface.dataset.hit = ''; surface.data
 root.dataset.mode = surface.dataset.mode;
 surface.setAttribute('aria-label', 'FRIDAY Island');
 const row = el('div', 'island-row');
+const tellsStatus = el('span', 'tells-status');
+tellsStatus.hidden = true;
+tellsStatus.setAttribute('role', 'status');
+tellsStatus.title = 'Local keyboard and mouse timing';
 const orb = character();
 orb.onpointerdown = event => { if (event.button === 0) event.preventDefault(); };
 const capsule = new Capsule(message);
@@ -59,7 +63,7 @@ const sneakReply = el('div', 'sneak-reply'); sneakReply.hidden = true; sneakRepl
 const tabs = el('nav', 'tabs'); tabs.setAttribute('aria-label', 'Island tabs');
 const panels = el('div', 'panels');
 const expandedInner = el('div', 'expanded-inner'); expandedInner.append(tabs, panels);
-body.append(expandedInner); surface.append(row, capsule.media, results, sneakReply, body);
+body.append(expandedInner); surface.append(row, tellsStatus, capsule.media, results, sneakReply, body);
 const feedback = el('div', 'feedback'); feedback.hidden = true; feedback.setAttribute('role', 'status');
 root.append(surface, feedback);
 
@@ -68,6 +72,7 @@ let mode: Mode = sneakEnabled ? 'hidden' : 'rest';
 let tab: Tab = 'projects';
 let connection: Connection;
 let online = false;
+let tellsVisible = false;
 let integrated = false;
 let displaySuppressed = false;
 let backendSuppressed = false;
@@ -108,6 +113,8 @@ const settings = new Settings(panels, {
   config: () => config, status: () => nativeStatus, online: () => online, message,
   apps,
   pluginRequest: (path, method, body) => connection.pluginRequest(path, method, body),
+  worldRequest: (action, value = '') => connection.request('runtime_action', { action, value }),
+  aliveRequest: (action, value = '') => connection.request('runtime_action', { action, value }),
   restart: () => integrated && online ? connection.request('runtime_action', { action: 'restart' }) : call('start_friday'),
   reload: async () => { config = await call<Config>('reload_config'); applyConfig(); connect(); },
   save: async next => {
@@ -118,7 +125,8 @@ const settings = new Settings(panels, {
   },
 });
 const widgets = new PluginWidgets(panels, () => connection, result => { message(result.text, !result.ok); if (result.ok) mood('happy', 850); });
-const friday = new FridayPanel(() => connection, text => run(text), message, event => replies.event(event), () => setMode('rest'));
+const friday = new FridayPanel(() => connection, text => run(text), message, event => replies.event(event),
+  () => setMode('rest'), event => { void mochi.showMoment(event); });
 const library = new FeatureLibrary(() => connection, text => {
   command.value = text; clearSuggestions(); void setMode('expanded', true).then(() => command.focus());
 }, text => run(text), message);
@@ -135,6 +143,21 @@ const mochi = new MochiDisplay(surface, orb, {
   config: () => config, status: () => nativeStatus, mode: () => mode,
   available: () => !displaySuppressed && !sneakEnabled && !active && !busy && !command.value && !replies.visible && (mode === 'rest' || mode === 'peek'),
   peek: () => setMode('peek'), restore: () => setMode('rest'), refresh: () => mood(), layout: animateRegions,
+  present: async next => {
+    await setMode(next);
+    return mode === next && (!native || (await call<NativeStatus>('runtime_status')).mode === next);
+  },
+  restoreMoment: (from, previous) => {
+    if (!displaySuppressed && !active && !busy && !command.value && mode === from) void setMode(previous);
+  },
+  feedback: (proposal, outcome) => {
+    void connection.request('runtime_action', { action: 'moment_feedback', value: `${proposal}:${outcome}` }, 3000)
+      .then(result => { if (typeof result.text === 'string') message(result.text, result.ok === false); }).catch(() => {});
+  },
+  gaze: {
+    origin: () => call('desk_pet_origin'),
+    track: async anchor => (await connection.request('desk_pet', { action: 'track', value: anchor ? JSON.stringify(anchor) : '' }, 3000)).ok === true,
+  },
 });
 const startupAnimation = new BootAnimation(surface, () => config, () => mochi.reduced, next => { config = next; });
 
@@ -155,7 +178,7 @@ function mood(value?: string, duration = 0) {
   clearTimeout(moodTimer);
   const state = friday.state?.body;
   if (state?.listening || state?.speaking || state?.thinking) {
-    mochi.character.setMood(state.listening ? 'listening' : state.speaking ? 'speaking' : 'thinking'); mochi.comfort();
+    mochi.update(state.listening ? 'listening' : state.speaking ? 'speaking' : 'thinking', true);
   } else mochi.update(value ?? (online ? 'idle' : 'offline'));
   if (duration) moodTimer = setTimeout(() => mood(), duration);
 }
@@ -174,6 +197,7 @@ function syncRegions() {
   const layout = JSON.stringify({ width, height, rects });
   if (layout === lastLayout) return;
   lastLayout = layout;
+  mochi.deskPet.layout();
   void call('set_regions', { width, height, rects }).catch(() => { lastLayout = ''; });
 }
 let animationUntil = 0;
@@ -202,6 +226,7 @@ async function setMode(next: Mode, activate = false) {
   surface.dataset.mode = next;
   root.dataset.mode = next;
   surface.dataset.active = String(active);
+  updateTellsStatus();
   capsule.setMode(next);
   command.placeholder = next === 'sneak' ? 'What would you like to do?' : 'A thought, a command…';
   if (next === 'rest' || next === 'hidden') { command.value = ''; clearSuggestions(); }
@@ -220,6 +245,7 @@ async function setMode(next: Mode, activate = false) {
 function dispatch(event: Parameters<typeof transition>[1], activate = false) {
   if (event === 'escape' || event === 'sneak') dictation.cancel();
   if (displaySuppressed) return Promise.resolve();
+  if (event === 'escape' && mochi.dismissMoment()) return Promise.resolve();
   if (event === 'escape' && online && integrated) void connection.request('desktop_tools', { action: 'prediction_closed' }, 3000).catch(() => {});
   if (event === 'escape' || event === 'sneak') interaction++;
   if (event === 'sneak') {
@@ -241,10 +267,10 @@ surface.onpointermove = event => {
 row.onclick = event => {
   if ((mode === 'rest' || mode === 'peek') && !active && !(event.target as Element).closest('.character,.capsule-reply,button,input,textarea,select,a')) void setMode('peek', true);
 };
-orb.addEventListener('click', () => { lastActivity = Date.now(); });
+orb.addEventListener('click', () => { lastActivity = Date.now(); mochi.acceptGlow(); });
 surface.onpointerleave = () => {
   lastActivity = Date.now();
-  if (mode === 'peek' && !active && !command.value) leaveTimer = setTimeout(() => void dispatch('leave'), 400);
+  if (mode === 'peek' && !active && !command.value && !mochi.momentOpen) leaveTimer = setTimeout(() => void dispatch('leave'), 400);
 };
 surface.addEventListener('pointerdown', event => {
   const target = event.target as HTMLElement;
@@ -258,7 +284,7 @@ window.addEventListener('blur', () => {
   if (active && online && integrated) void connection.request('desktop_tools', { action: 'prediction_closed' }, 3000).catch(() => {});
   active = false;
   if (native) void call('clear_execution_target').catch(() => {});
-  if (mode === 'peek' || mode === 'sneak') void dispatch('escape');
+  if ((mode === 'peek' || mode === 'sneak') && !mochi.momentOpen) void dispatch('escape');
   else if (mode === 'rest') replies.resolvePrivate();
 });
 window.addEventListener('keydown', event => { if (matchesDismiss(event, config.hotkeys.dismiss)) { event.preventDefault(); if (!event.repeat) void dispatch('escape'); } });
@@ -378,6 +404,7 @@ command.oninput = event => {
   const generation = ++suggestionGeneration;
   const text = command.value;
   selected = -1;
+  if (activityCommand(text)) { clearSuggestions(); return; }
   if (text.trimStart().startsWith('/')) { suggestions = slashSuggestions(text, manifests, online ? integrated ? 'full' : 'standalone' : 'offline'); renderSuggestions(); return; }
   suggestionTimer = setTimeout(() => {
     const explicit = /^open(?:\s|$)/i.test(text.trim());
@@ -427,16 +454,45 @@ async function perform(result: CommandResult) {
       }
       if (!['pin', 'project', 'app'].includes(action.kind) || typeof action.id !== 'string') throw Error('Unsupported backend action');
       text = await call<string>('launch', { kind: action.kind, id: action.id });
+      if (integrated && online && action.kind !== 'project')
+        void connection.request('runtime_action', { action: 'milestone_launch' }, 3000).catch(() => {});
       config = await call<Config>('get_config');
     }
     message(text); mood('happy', 1000);
   } catch (error) { message(String(error), true); }
+}
+async function runActivity(activity: NonNullable<ReturnType<typeof activityCommand>>) {
+  if (sneakEnabled && activity.timeline) { message('Turn off Sneak mode to view the activity timeline.'); return; }
+  if (!online) { message('Start FRIDAY to use activity history.', true); return; }
+  const generation = interaction;
+  const timelineRevision = friday.conversation.timelineRevision;
+  busy = true; command.disabled = true; clearSuggestions();
+  try {
+    const result = await connection.command(activity.text);
+    if (generation !== interaction || displaySuppressed) return;
+    if (!result.kind) throw Error('The connected FRIDAY backend did not return an activity reply.');
+    if (sneakEnabled) message(result.text, !result.ok);
+    else {
+      await openTab('friday');
+      if (generation !== interaction || displaySuppressed || mode !== 'expanded' || tab !== 'friday'
+          || (result.activity_timeline && timelineRevision !== friday.conversation.timelineRevision)) return;
+      friday.accept('', result);
+    }
+    command.value = ''; clearSuggestions();
+  } catch (error) {
+    if (generation === interaction && !displaySuppressed) message(String(error), true);
+  } finally {
+    busy = false; command.disabled = false;
+    if (active) command.focus();
+  }
 }
 async function run(text: string, item?: Suggestion) {
   if (displaySuppressed) return;
   if (item?.fill) { command.value = item.text; clearSuggestions(); command.focus(); return; }
   if (item?.rescan) { await apps.rescan(); command.oninput?.(new Event('input')); return; }
   if (busy || !text.trim()) return;
+  const activity = activityCommand(text);
+  if (activity) return runActivity(activity);
   const fromSlash = text.trimStart().startsWith('/');
   try {
     const resolved = resolveSlash(text, manifests, online ? integrated ? 'full' : 'standalone' : 'offline');
@@ -481,7 +537,9 @@ async function run(text: string, item?: Suggestion) {
       }
       friday.accept(text, result);
       if (!result.keyboard_token) {
-        if (['briefings', 'computer_agent'].includes(result.model ?? '') && !sneakEnabled) await openTab('friday');
+        if (result.model === 'emotional_residue' && !result.text) {
+          if (sneakEnabled) await setMode('sneak');
+        } else if ((result.odds || ['briefings', 'computer_agent'].includes(result.model ?? '')) && !sneakEnabled) await openTab('friday');
         else if (sneakEnabled) { await setMode('sneak'); message(result.text, !result.ok); }
         else replies.result(result);
       } else if (sneakEnabled) message(result.text, !result.ok); else replies.result(result);
@@ -496,13 +554,31 @@ async function run(text: string, item?: Suggestion) {
   } catch (error) { if (generation === interaction) { await setMode(sneakEnabled ? 'sneak' : 'rest'); message(String(error), true); } }
   finally { busy = false; replies.finish(); command.disabled = false; if (active) command.focus(); }
 }
+function updateTellsStatus(heartbeat = false) {
+  const enabled = online && friday.state?.tells_enabled === true;
+  const visible = enabled && mode !== 'hidden' && !displaySuppressed && !document.hidden;
+  const changed = visible !== tellsVisible;
+  tellsVisible = visible;
+  tellsStatus.hidden = !visible;
+  const active = friday.state?.tells_active === true;
+  const label = active ? 'Tells on' : 'Tells paused';
+  if (tellsStatus.textContent !== label) tellsStatus.textContent = label;
+  tellsStatus.dataset.active = String(active);
+  if (native && online && (changed || (heartbeat && visible))) {
+    void connection.request('runtime_action', { action: 'tells_visibility', value: visible ? 'visible' : 'hidden' }).catch(() => {});
+  }
+}
+document.addEventListener('visibilitychange', () => updateTellsStatus());
+
 function connect() {
   connection?.stop();
   friday.connected(false);
   online = false; integrated = false; manifests = []; snippet = ''; schedule = ''; reminder = null; updateLive();
+  updateTellsStatus();
   sceneState.reset(); paintScene();
   sceneCardVersion++;
   connection = new Connection(config.connection, frame => {
+    if (frame.type === 'desk_pet_cursor') { mochi.deskPet.gaze(frame); return; }
     if (frame.type === 'private_response') {
       if (!displaySuppressed && typeof frame.text === 'string') {
         const reply = { text: frame.text, ok: true, private: true };
@@ -525,9 +601,10 @@ function connect() {
         friday.pluginEvent(event);
         if (!sneakEnabled) void openTab('friday');
       } else if (event.topic === 'ui.card' && event.plugin_id === 'scenes') {
-        sceneCardVersion++;
+        const complete = pluginCard(event)?.protocolComplete === true;
+        if (!complete) sceneCardVersion++;
         friday.pluginEvent(event); replies.pluginEvent(event);
-        if (mode === 'expanded' && tab !== 'friday') openTab('friday');
+        if (!complete && mode === 'expanded' && tab !== 'friday') openTab('friday');
       } else if (!replies.pluginEvent(event)) friday.pluginEvent(event);
       return;
     }
@@ -551,12 +628,22 @@ function connect() {
       if (integrated && !previous) { tab = 'friday'; if (mode === 'expanded') renderPanel(); }
     }
     if (frame.type === 'runtime_state') {
-      backendSuppressed = frame.display_suppressed === true;
-      if (native) void call('display_policy', { suppressed: backendSuppressed }).catch(() => {});
+      mochi.innerWeather(frame.inner_weather);
+      mochi.worldState(frame.world_state);
+      settings.updateWorld(frame.world_state);
+      mochi.deskPet.receive(frame.desk_pet);
+      if (mochi.bodyDouble(frame.body_double)) paintScene();
+      if (!frame.wagers) mochi.clearWager();
+      const suppressed = frame.display_suppressed === true;
+      if (native && (suppressed || backendSuppressed)) void call('display_policy', { suppressed }).catch(() => {});
+      backendSuppressed = suppressed;
       applyVisibility();
     }
     if (!displaySuppressed) startupAnimation.receive(frame);
-    if (friday.receive(frame)) { presence.update(friday.state?.presence); hud.scene(friday.state?.system.mode.name ?? ''); mood(); return; }
+    if (friday.receive(frame)) {
+      updateTellsStatus(true);
+      presence.update(friday.state?.presence); hud.scene(friday.state?.system.mode.name ?? ''); mood(); return;
+    }
     if (frame.type === 'pill_snippet_update' && typeof frame.text === 'string') {
       schedule = typeof frame.schedule === 'string' ? frame.schedule.slice(0, 100) : '';
       widgets.updateCollege(frame.college_text);
@@ -573,6 +660,7 @@ function connect() {
     if (!connected) { mochi.reset(); sceneState.reset(); paintScene(); presence.update(); sceneCardVersion++; }
     hud.online(connected);
     friday.connected(connected);
+    updateTellsStatus();
     settings.connectionChanged();
     if (!connected) { manifests = []; snippet = ''; schedule = ''; reminder = null; sneakReply.textContent = ''; sneakReply.hidden = true; replies.clear(); }
     if (command.value.trimStart().startsWith('/')) command.oninput?.(new Event('input'));
@@ -591,10 +679,7 @@ function applyVisibility() {
   void setMode(next ? 'hidden' : restoredMode(config.appearance.idle_mode, sneakEnabled));
 }
 function paintScene() {
-  surface.dataset.scene = sceneState.name ? 'true' : 'false';
-  sceneChip.textContent = sceneState.name ? `${sceneState.name} mode` : '';
-  sceneChip.hidden = !sceneState.name;
-  sceneChip.setAttribute('aria-label', sceneState.name ? `Active scene: ${sceneState.name}. Show controls.` : 'No active scene');
+  sceneState.paint(surface, sceneChip, mochi.doubleView);
   queueMicrotask(syncRegions);
 }
 async function boot() {
@@ -614,21 +699,16 @@ async function boot() {
   await on<NativeStatus>('native-status', status => {
     if (status.hotkey_errors.length && JSON.stringify(status.hotkey_errors) !== JSON.stringify(nativeStatus.hotkey_errors))
       message(`Hotkey registration failed: ${status.hotkey_errors.join(' ')} Open Settings → Hotkeys.`, true);
-    nativeStatus = status; applyVisibility(); applyLimits(); mochi.comfort();
+    nativeStatus = status; applyVisibility(); applyLimits(); mochi.comfort(); mochi.deskPet.layout();
     if (mode === 'expanded' && tab === 'settings' && settings.section === 'hotkeys') settings.render();
   });
   if (native) {
     nativeStatus = await call<NativeStatus>('runtime_status');
     applyVisibility(); applyLimits(); mochi.comfort();
   }
-  await on<{ x: number; y: number; reveal: boolean }>('pointer', point => {
+  await on<{ reveal: boolean }>('pointer', point => {
     if (sneakEnabled || displaySuppressed) return;
     if (point.reveal && mode === 'hidden') void dispatch('hover');
-    if (!mochi.character.motionAllowed) return;
-    if (mode === 'hidden' || mode === 'sneak') return;
-    const bounds = orb.getBoundingClientRect();
-    orb.style.setProperty('--eye-x', `${Math.max(-3, Math.min(3, (point.x - bounds.x - bounds.width / 2) / 90))}px`);
-    orb.style.setProperty('--eye-y', `${Math.max(-2, Math.min(2, (point.y - bounds.y - bounds.height / 2) / 90))}px`);
   });
   setInterval(() => {
     if (config.appearance.idle_mode === 'auto-hide' && !busy && !replies.visible && !active && !command.value && !surface.matches(':hover') && mode === 'rest' && Date.now() - lastActivity > config.appearance.idle_seconds * 1000) void dispatch('idle');

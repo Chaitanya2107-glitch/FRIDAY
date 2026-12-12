@@ -98,7 +98,8 @@ def test_off_settings_and_commands_round_trip_without_provider_access(monkeypatc
     assert config.FRIDAY_LLM == "on"
     assert "off" in asyncio.run(intent.try_system_action("turn the model off", "ollama")).message
     assert config.FRIDAY_LLM == "off"
-    assert asyncio.run(intent.try_system_action("status report", "ollama")).message.startswith("Status report.")
+    status = asyncio.run(intent.try_system_action("status report", "ollama")).message.splitlines()
+    assert len(status) == 4 and status[0].endswith(", Boss.") and "Model: off." in status[2]
 
 
 def test_explicit_text_memory_keeps_working_without_embeddings(tmp_path, fake_gateway):

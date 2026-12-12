@@ -183,6 +183,9 @@ def turn(channel: str):
                       (_replied, _replied.set(False)), (_introspection, _introspection.set(False))]
             event_id = cognition.record("request", _channel.get(), "User request", status="started")
             try:
+                from services.mind.push import observe_reply
+
+                await observe_reply(incoming if isinstance(incoming, str) else getattr(incoming, 'message', ''))
                 result = await function(*args, **kwargs)
                 if not _replied.get() and not _introspection.get():
                     # Computer tasks deliberately keep proposed text/screens ephemeral.
@@ -190,14 +193,23 @@ def turn(channel: str):
                             "Computer task response" if getattr(result, "model", "") in {"computer_agent", "automation_task"} else result.response)
                     reply(text)
                 if (not _introspection.get() and not getattr(result, 'private', False)
-                        and getattr(result, 'model', '') not in {'system_control', 'computer_agent', 'automation_task'}):
+                        and getattr(result, 'model', '') not in {'computer_agent', 'automation_task'}):
                     from services.mind.brain_memory import brain_memory
+                    from services.mind.jokes import note_local_turn
                     incoming = args[0] if args else kwargs.get('transcription', kwargs.get('request'))
                     message = incoming if isinstance(incoming, str) else getattr(incoming, 'message', '')
                     from services.computer.agent import is_computer_command
                     if message and not is_computer_command(message):
+                        failed = getattr(result, 'action_success', None) is False
+                        system = getattr(result, 'model', '') == 'system_control'
+                        if not system or failed:
+                            try:
+                                await note_local_turn(message, failed=failed)
+                            except (OSError, sqlite3.Error, ValueError, RuntimeError) as error:
+                                logger.debug('Callback observation unavailable (%s)', type(error).__name__)
                         try:
-                            await asyncio.to_thread(brain_memory.remember, message, source=_turn.get(), channel=_channel.get())
+                            if channel != 'voice' and not system:
+                                await asyncio.to_thread(brain_memory.remember, message, source=_turn.get(), channel=_channel.get())
                         except (OSError, sqlite3.Error, ValueError) as error:
                             logger.debug('Owner dialogue memory unavailable (%s)', type(error).__name__)
                 cognition.finish(event_id, "failed" if getattr(result, "action_success", None) is False else "completed")

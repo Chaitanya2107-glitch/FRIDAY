@@ -52,9 +52,12 @@ class PluginAPI:
         self._active()
         try:
             return callback(*args)
-        except Exception:
+        except Exception as error:
             self.log.exception('Plugin callback failed [plugin=%s]', self.plugin_id)
             if not self.stop_event.is_set():
+                from services.failure_log import record
+
+                record(None, 'tool', f'{self.plugin_id} plugin callback', type(error).__name__)
                 self.manager.failed(self.plugin_id)
             raise
 
@@ -124,8 +127,11 @@ class PluginAPI:
     def set_mood(self, mood: str, duration_s: float = 5, priority: int = 0, message: str = '', *, sticky: bool = False):
         return self.publish('mood.set', dict(mood=mood, duration_s=duration_s, priority=priority, message=message, sticky=sticky))
 
-    def show_card(self, title: str, body: str, actions=(), ttl_s: float = 30):
-        return self.publish('ui.card', dict(title=title, body=body, actions=list(actions), ttl_s=ttl_s))
+    def show_card(self, title: str, body: str, actions=(), ttl_s: float = 30, *, computation=None):
+        payload = dict(title=title, body=body, actions=list(actions), ttl_s=ttl_s)
+        if computation is not None:
+            payload['computation'] = computation
+        return self.publish('ui.card', payload)
 
     def on_action(self, action_id: str, handler: Callable):
         self._active()

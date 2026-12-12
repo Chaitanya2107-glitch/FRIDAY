@@ -40,6 +40,15 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from services.source_guard import protect
+
+    with protect():
+        async with _lifespan(app):
+            yield
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
     """
     Handles startup and shutdown logic.
     Everything before yield runs on startup.

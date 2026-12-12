@@ -100,6 +100,7 @@ class EventBus:
                 payload TEXT NOT NULL, plugin_id TEXT NOT NULL, at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS foundation_event_topic ON foundation_event_log(topic, id);
+            CREATE INDEX IF NOT EXISTS foundation_event_time ON foundation_event_log(topic, at);
         """)
         with self._lock:
             self._foundation = (store, sensors)
@@ -251,17 +252,36 @@ class EventBus:
         with self._lock:
             return deepcopy([event for event in self._events if fnmatchcase(event['topic'], pattern)])
 
-    def forget(self, plugin_id: str):
-        """Erase a plugin's debug history and events not yet delivered to subscribers."""
+    def prune(self, topic: EventName, before: float) -> None:
+        """Expire a local typed event stream from replay and its live buffer."""
         with self._lock:
             if self._foundation is not None:
                 with self._foundation[0].connection() as db:
                     db.execute('PRAGMA secure_delete=ON')
-                    db.execute('DELETE FROM foundation_event_log WHERE plugin_id=?', (plugin_id,))
-            self._events = deque((event for event in self._events if event['plugin_id'] != plugin_id), maxlen=200)
+                    db.execute('DELETE FROM foundation_event_log WHERE topic=? AND at<?', (topic, before))
+            self._events = deque((event for event in self._events if event['topic'] != topic or event['at'] >= before),
+                                 maxlen=self._events.maxlen)
+
+    def forget(self, plugin_id: str, *, between: tuple[float, float] | None = None):
+        """Erase a plugin's debug history and events not yet delivered to subscribers."""
+        def retained(event):
+            if event['plugin_id'] != plugin_id:
+                return True
+            stamp = event['payload'].get('at')
+            if type(stamp) not in {int, float}:
+                stamp = event['at']
+            return between is not None and not between[0] <= stamp < between[1]
+
+        with self._lock:
+            if self._foundation is not None:
+                with self._foundation[0].connection() as db:
+                    db.execute('PRAGMA secure_delete=ON')
+                    bounds = '' if between is None else ' AND at>=? AND at<?'
+                    db.execute('DELETE FROM foundation_event_log WHERE plugin_id=?' + bounds, (plugin_id, *(between or ())))
+            self._events = deque(filter(retained, self._events), maxlen=self._events.maxlen)
             for subscription in self._subscriptions:
                 with subscription.queue.mutex:
-                    subscription.queue.queue = deque(event for event in subscription.queue.queue if event['plugin_id'] != plugin_id)
+                    subscription.queue.queue = deque(filter(retained, subscription.queue.queue))
 
     def close(self):
         with self._lock:

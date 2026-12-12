@@ -1,0 +1,8 @@
+[
+  {"id":"music","category":"music","label":"FRIDAY picks today's music","line":"My music pick today is instrumental lo-fi. Your play button, your call."},
+  {"id":"wallpaper","category":"wallpaper","label":"FRIDAY picks a wallpaper theme","line":"I pick a deep amber gradient for your next wallpaper."},
+  {"id":"fact","category":"fact","label":"Share an optional favorite color","line":"If you feel like it, name a favorite color. Passing is fine."},
+  {"id":"roast","category":"roast","label":"One gentle joke","line":"Your to-do list has more side quests than the main campaign."},
+  {"id":"stretch","category":"stretch","label":"An optional two-minute stretch break","line":"Take a two-minute stretch break if it feels comfortable. A quiet break counts too."},
+  {"id":"project","category":"project","label":"FRIDAY picks a project name","line":"My pick for your next project name is Amber Desk."}
+]

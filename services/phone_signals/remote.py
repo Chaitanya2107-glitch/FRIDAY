@@ -10,7 +10,20 @@ def store(service):
 
 
 def receive(service, device, args):
-    acknowledged, inserted = store(service).ingest(device['id'], args['events'], args['generation'])
+    from .context import settings
+    rules = settings()
+    rows = []
+    for row in args['events']:
+        kind, payload = row['type'], row['payload']
+        if kind in schema.CONTEXT_SIGNALS:
+            if not rules['enabled'] or kind == 'app_category' and payload['category'] not in rules['allowed_categories']:
+                continue
+            if kind == 'notification_counts':
+                row = dict(row, payload={'counts': {k: v for k, v in payload['counts'].items()
+                                                    if int(k) in rules['allowed_categories']}})
+        rows.append(row)
+    _, inserted = store(service).ingest(device['id'], rows, args['generation'])
+    acknowledged = [row['id'] for row in args['events']]
     from services.presence.triage import store as triage_store
     from services.presence.phone import capabilities
     from services.mind.graph_sources import priority_packages
@@ -26,6 +39,9 @@ def receive(service, device, args):
     from services.event_bus import event_bus
     for row in inserted:
         event_bus.publish('phone.event', dict(type=row['type'], time=row['timestamp']), plugin_id='phone-signals')
+        if rules['enabled'] and row['type'] in schema.CONTEXT_SIGNALS | {'screen', 'battery', 'motion', 'steps'}:
+            event_bus.publish('phone.' + row['type'], dict(row['payload'], time=row['timestamp']),
+                              plugin_id='phone-signals')
     return dict(acknowledged=acknowledged, stored=len(inserted))
 
 
@@ -84,7 +100,9 @@ def register(registry):
 def router(service):
     from fastapi import APIRouter, Request
     from fastapi.responses import JSONResponse
+    from core.logger import logger
     from services.remote.routes import refused
+    from services.remote.security import Denied
     routes = APIRouter(prefix='/phone', include_in_schema=False)
 
     async def handle(request, name):
@@ -95,8 +113,10 @@ def router(service):
             result = await service.command(auth['device'], dict(command=name, args=auth['body']), auth['epoch'])
             audit['result'] = result['result']
             return JSONResponse(result['data'])
-        except Exception:
+        except Exception as error:
             audit['result'] = 'refused'
+            reason = str(error) if isinstance(error, Denied) else type(error).__name__
+            logger.debug('Phone request %s refused (%s)', name, reason)
             return refused()
 
     @routes.post('/events')

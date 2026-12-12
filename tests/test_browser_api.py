@@ -54,11 +54,10 @@ def test_remote_service_rejection_preserves_local_confirmation(isolated_route, m
     asyncio.run(scenario())
 
 
-def test_voice_uses_the_same_handler_without_normal_chat(isolated_route, monkeypatch):
+def test_voice_browser_research_asks_for_typed_input(isolated_route, monkeypatch):
     async def handle(message, provider, **kwargs):
-        assert message == "research headless robot control"
-        return Reply(True, "Started research")
+        pytest.fail("A voice transcript reached browser research.")
     monkeypatch.setattr(automation, "handle", handle)
     response = asyncio.run(voice._reply("research headless robot control", voice.VoiceRequest(speak=False)))
-    assert response.model == "automation_task" and response.response == "Started research"
+    assert response.model == "system_control" and "Type that request" in response.response
     assert response.keyboard == []

@@ -152,6 +152,9 @@ def test_tts_carries_generation_across_cognition_setup(monkeypatch):
 
 
 def test_windows_fallback_stops_on_its_own_audio_thread(monkeypatch):
+    from services.voice import options
+
+    monkeypatch.setattr(options, "can_speak", lambda **_: True)
     speaker = TextToSpeech()
     callbacks, calls = {}, []
     def connect(topic, callback):
@@ -170,10 +173,14 @@ def test_windows_fallback_stops_on_its_own_audio_thread(monkeypatch):
 
 def test_voice_intake_transcripts_are_not_logged(monkeypatch):
     flags = []
-    monkeypatch.setattr(voice.recorder, "record", lambda: b"synthetic")
-    monkeypatch.setattr(voice.stt, "transcribe", lambda audio, *, log: flags.append(log) or "reply that private")
-    assert asyncio.run(voice._record_command()) == "reply that private"
-    assert flags == [False]
+    from services.voice.stt import stt
+
+    original = np.full(16000, .25, dtype=np.float32)
+    stream = SimpleNamespace(finish=lambda size: flags.append(size) or "reply that private", cancel=lambda: None)
+    monkeypatch.setattr(voice.recorder, "record", lambda _: original)
+    monkeypatch.setattr(stt, "stream", lambda: stream)
+    assert asyncio.run(voice._record_command()) == ("reply that private", None)
+    assert flags == [16000] and not original.any()
 
 
 def test_explicit_conversation_stop_fences_speech_but_cleanup_preserves_goodbye(monkeypatch):

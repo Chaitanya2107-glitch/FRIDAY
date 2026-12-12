@@ -13,7 +13,7 @@ from providers import failover, policy
 from providers.base_provider import Message
 from services import settings_store
 from services.automation.results import ActionResult
-from services.mind import state
+from services.mind import signature, state
 from services.mind.reviews import redact, reviews
 from services.remote.context import remote_origin
 
@@ -67,6 +67,62 @@ _MANAGES = re.compile(
     re.I,
 )
 _RECEIPT = "Local writer's room review."
+_PHRASES = signature.VOICE['phrase_candidates']
+_DRAFT_PHRASE = re.compile(r"draft catchphrase ([a-z -]+)\s*:\s*(.+)", re.I)
+_REMOVE_PHRASE = re.compile(r"remove (catchphrase )?(.+)", re.I)
+
+
+def _phrase_key(phrase):
+    from services.mind.expression import _word_key
+    return _word_key(phrase)
+
+
+def _phrase_valid(phrase):
+    return (isinstance(phrase, str) and len(phrase) <= 70
+            and re.fullmatch(r"[A-Za-z][\w ,’'\-]*\.", phrase) is not None
+            and len(phrase.split()) <= signature.VOICE['phrase_word_limit'] and signature.fits('greeting', phrase))
+
+
+def _admit_phrases(conn):
+    rows = conn.execute("SELECT id, pattern, preferred FROM reviews WHERE kind='line' AND subject='catchphrase' "
+                        "AND state='approved' AND reviewed_at IS NOT NULL ORDER BY id").fetchall()
+    return [row for row in rows if row['pattern'] in _PHRASES and _phrase_valid(row['preferred'])]
+
+
+def approved_phrases(group=None):
+    if not reviews.path.exists():
+        return ()
+    try:
+        with reviews.db() as conn:
+            rows = _admit_phrases(conn)[:signature.VOICE['max_approved_phrases']]
+            return tuple(row['preferred'] for row in rows if group is None or row['pattern'] == group)
+    except (OSError, sqlite3.Error) as error:
+        logger.debug('Approved catchphrases unavailable (%s)', type(error).__name__)
+        return ()
+
+
+def _stage_phrases(rows):
+    with reviews.db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        count = 0
+        for group, phrase in rows:
+            count += conn.execute("""INSERT INTO reviews (at, kind, channel, question, context, pattern, subject)
+                SELECT ?, 'line', 'writers_room', ?, '{}', ?, 'catchphrase'
+                WHERE NOT EXISTS (SELECT 1 FROM reviews WHERE kind='line' AND subject='catchphrase'
+                                  AND pattern=? AND question=? AND state IN ('pending','approved'))""",
+                (datetime.now().timestamp(), phrase, group, group, phrase)).rowcount
+        return count
+
+
+def _remove_phrase(phrase):
+    if not reviews.path.exists():
+        return False
+    with reviews.db() as conn:
+        conn.execute('BEGIN IMMEDIATE')
+        rows = [row for row in _admit_phrases(conn) if _phrase_key(row['preferred']) == _phrase_key(phrase)]
+        conn.executemany("UPDATE reviews SET state='rejected', reviewed_at=? WHERE id=?",
+                         ((datetime.now().timestamp(), row['id']) for row in rows))
+        return bool(rows)
 
 
 def _frames(kind, band):
@@ -209,14 +265,14 @@ def approved_templates(kind, band):
         return []
 
 
-def _pending(after):
+def _pending(after, *, catchphrases=False):
     if not reviews.path.exists():
         return []
     with reviews.db() as conn:
         return conn.execute(
             """SELECT id, subject, pattern, question, preferred FROM reviews
-               WHERE kind='line' AND state='pending' AND id>? ORDER BY id LIMIT ?""",
-            (after, BATCH_SIZE + 1),
+               WHERE kind='line' AND state='pending' AND id>? AND (?=0 OR subject='catchphrase') ORDER BY id LIMIT ?""",
+            (after, catchphrases, BATCH_SIZE + 1),
         ).fetchall()
 
 
@@ -230,9 +286,18 @@ def _apply(command, item, template):
             conn.execute("UPDATE reviews SET state='rejected', reviewed_at=? WHERE id=?", (datetime.now().timestamp(), item))
             return f"I've set line {item} aside."
         choice = redact(template.strip()) if command == "edit" else row["preferred"] or row["question"]
-        if row["subject"] not in INTENTS or row["pattern"] not in BANDS:
+        if row['subject'] == 'catchphrase':
+            if row['pattern'] not in _PHRASES or not _phrase_valid(choice):
+                raise ValueError('Use one original sentence of up to nine words, ending with a period.')
+            if command == 'approve':
+                approved = _admit_phrases(conn)
+                if any(_phrase_key(item['preferred']) == _phrase_key(choice) for item in approved):
+                    raise ValueError('That catchphrase is already approved.')
+                if len(approved) >= signature.VOICE['max_approved_phrases']:
+                    raise ValueError('Remove an approved catchphrase before adding another.')
+        elif row["subject"] not in INTENTS or row["pattern"] not in BANDS:
             raise ValueError("This draft's framing is unavailable.")
-        if not valid_template(row["subject"], row["pattern"], choice):
+        elif not valid_template(row["subject"], row["pattern"], choice):
             prefixes, _ = _frames(row["subject"], row["pattern"])
             raise ValueError("Keep one {fact} slot and use a short, safe frame such as " + prefixes[1] + "{fact}.")
         reviewed = "approved" if command == "approve" else "pending"
@@ -246,24 +311,65 @@ def _result(success, message):
     return ActionResult(success, message, memory_message=_RECEIPT, repeatable=False, speech="")
 
 
+def _review_phrases(after):
+    if not after:
+        with reviews.db() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            existing = {(row['pattern'], row['question']) for row in conn.execute(
+                "SELECT pattern,question FROM reviews WHERE kind='line' AND subject='catchphrase'")}
+            conn.executemany("""INSERT INTO reviews (at, kind, channel, question, context, pattern, subject)
+                VALUES (?, 'line', 'writers_room', ?, '{}', ?, 'catchphrase')""",
+                ((datetime.now().timestamp(), phrase, group) for group, phrases in _PHRASES.items()
+                 for phrase in phrases if (group, phrase) not in existing))
+    return _pending(after, catchphrases=True)
+
+
+def _listing(rows, command):
+    if not rows:
+        return _result(True, "The writer's room has no lines waiting for review.")
+    lines = [f"{r['id']}. {r['subject']} / {r['pattern']} — {r['preferred'] or r['question']}" for r in rows[:BATCH_SIZE]]
+    lines.append("Use approve line ID, edit line ID: text, or reject line ID.")
+    if len(rows) > BATCH_SIZE:
+        lines.append(f"Use {command} after {rows[BATCH_SIZE - 1]['id']} for more.")
+    return _result(True, "\n".join(lines))
+
+
 async def handle(message, *, remote=False):
     """Owner review commands publish no candidate text into the audio or lesson paths."""
-    text = message.strip()
-    if not _MANAGES.match(text):
-        return None
-    if remote or remote_origin.get():
-        return _result(False, "The writer's room is available at the laptop.")
+    from services.automation.command_words import strip_leading_filler
+
+    text = strip_leading_filler(message)
+    lowered = text.strip(' .!?').casefold()
+    phrase_review = re.fullmatch(r'review catchphrases(?: after #?([1-9][0-9]{0,17}))?', lowered)
+    draft = _DRAFT_PHRASE.fullmatch(text)
+    removal = _REMOVE_PHRASE.fullmatch(text)
+    private = remote or remote_origin.get()
     try:
+        if removal and not private and await asyncio.to_thread(_remove_phrase, removal[2]):
+            return _result(True, 'Catchphrase removed.')
+        if not (_MANAGES.match(text) or lowered == 'show your catchphrases' or phrase_review or draft or removal and removal[1]):
+            return None
+        if private:
+            return _result(False, "The writer's room is available at the laptop.")
+        if removal:
+            return _result(False, 'No approved catchphrase matches that line.')
+        if lowered == 'show your catchphrases':
+            def show():
+                lines = [f"{group.capitalize()}: {', '.join(phrases)}" for group in _PHRASES
+                         if (phrases := approved_phrases(group))]
+                return '\n'.join(lines) or 'No catchphrases approved. Say review catchphrases to see the drafts.'
+            return _result(True, await asyncio.to_thread(show))
+        if phrase_review:
+            rows = await asyncio.to_thread(_review_phrases, int(phrase_review[1] or 0))
+            return _listing(rows, 'review catchphrases')
+        if draft:
+            group, phrase = '-'.join(draft[1].casefold().split()), redact(draft[2].strip())
+            if group not in _PHRASES or not _phrase_valid(phrase):
+                return _result(False, 'Choose a catchphrase group and write one original sentence of up to nine words.')
+            added = await asyncio.to_thread(_stage_phrases, ((group, phrase),))
+            return _result(True, 'Catchphrase is waiting for review.' if added else 'That catchphrase is already in the writer’s room.')
         if listing := _LIST.fullmatch(text.rstrip(" .!?")):
-            rows = await asyncio.to_thread(_pending, int(listing[1] or 0))
-            if not rows:
-                return _result(True, "The writer's room has no lines waiting for review.")
-            lines = [f"{r['id']}. {r['subject']} / {r['pattern']} — {r['preferred'] or r['question']}"
-                     for r in rows[:BATCH_SIZE]]
-            lines.append("Use approve line ID, edit line ID: template, or reject line ID.")
-            if len(rows) > BATCH_SIZE:
-                lines.append(f"Use review lines after {rows[BATCH_SIZE - 1]['id']} for more.")
-            return _result(True, "\n".join(lines))
+            return _listing(await asyncio.to_thread(_pending, int(listing[1] or 0)), 'review lines')
         change = _CHANGE.fullmatch(text)
         if change and (change[1].lower() == "edit") == bool(change[3]):
             return _result(True, await asyncio.to_thread(_apply, change[1].lower(), int(change[2]), change[3]))

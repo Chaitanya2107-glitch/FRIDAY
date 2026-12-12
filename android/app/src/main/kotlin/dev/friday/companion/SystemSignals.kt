@@ -2,6 +2,7 @@ package dev.friday.companion
 
 import android.Manifest
 import android.app.NotificationManager
+import android.bluetooth.BluetoothDevice
 import android.content.*
 import android.content.pm.PackageManager
 import android.media.AudioDeviceCallback
@@ -51,9 +52,40 @@ object SystemSignals {
     }
 }
 
-class SystemCollector(private val context: Context, private val repo: Repository) {
+class SystemCollector(private val context: Context, private val repo: Repository,
+                      private val clock: () -> Long = System::currentTimeMillis) {
     private var unlocks = 0
     private val last = mutableMapOf<String, JsonObject>()
+    private data class Proximity(val near: Boolean, val since: Double)
+    private val proximitySamples = mutableMapOf<String, Proximity>()
+    @Volatile private var laptopLink: Pair<String, Boolean>? = null
+    private val bluetooth = object : BroadcastReceiver() {
+        @Suppress("DEPRECATION")
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!repo.collecting("bluetooth_proximity") || !bluetoothAllowed()) return
+            val device = intent.getParcelableExtra<BluetoothDevice>(BluetoothDevice.EXTRA_DEVICE) ?: return
+            if (device.address != repo.settings.laptopBluetooth) return
+            laptopLink = device.address to (intent.action == BluetoothDevice.ACTION_ACL_CONNECTED)
+        }
+    }
+    private fun bluetoothAllowed() = Build.VERSION.SDK_INT < 31 || context.granted(Manifest.permission.BLUETOOTH_CONNECT)
+    private fun proximity(signal: String, near: Boolean?) {
+        if (near == null) { proximitySamples.remove(signal); return }
+        val previous = proximitySamples[signal]
+        val sample = previous?.takeIf { it.near == near } ?: Proximity(near, clock() / 1000.0)
+        proximitySamples[signal] = sample
+        repo.record(signal) { buildJsonObject { put("near", near); put("since", sample.since) } }
+    }
+    private fun wifiNear(): Boolean? {
+        if (repo.settings.homeHash.isEmpty() || !context.granted(Manifest.permission.ACCESS_FINE_LOCATION)) return null
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        val wifiConnected = manager.allNetworks.any {
+            manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+        if (!wifiConnected) return false
+        return SystemSignals.ssidHash(context)?.let { it == repo.settings.homeHash }
+    }
     private fun changed(signal: String, important: Boolean = false, read: () -> JsonObject?) {
         if (!repo.settings.active(signal)) { last.remove(signal); return }
         val payload = read() ?: return
@@ -72,7 +104,7 @@ class SystemCollector(private val context: Context, private val repo: Repository
         }
     }
     private fun kotlinx.coroutines.CoroutineScope.launchUsageFlush() { usage.screenOff() }
-    val usage = UsageCollector(context, repo)
+    val usage = UsageCollector(context, repo, clock)
     private val audio = context.getSystemService(AudioManager::class.java)
     private val callback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = devices(added, true)
@@ -94,10 +126,17 @@ class SystemCollector(private val context: Context, private val repo: Repository
         ContextCompat.registerReceiver(context, receiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT)
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
+        ContextCompat.registerReceiver(context, bluetooth, IntentFilter().apply {
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED); addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }, ContextCompat.RECEIVER_EXPORTED)
         audio.registerAudioDeviceCallback(callback, android.os.Handler(android.os.Looper.getMainLooper()))
     }
     fun tick() {
         usage.poll()
+        proximity("wifi_proximity", if (repo.collecting("wifi_proximity")) wifiNear() else null)
+        if (repo.collecting("bluetooth_proximity") && bluetoothAllowed()) {
+            proximity("bluetooth_proximity", laptopLink?.takeIf { it.first == repo.settings.laptopBluetooth }?.second)
+        } else { laptopLink = null; proximity("bluetooth_proximity", null) }
         changed("battery") { SystemSignals.battery(context) }
         changed("network") { SystemSignals.network(context) }
         changed("interruption") { buildJsonObject {
@@ -105,5 +144,5 @@ class SystemCollector(private val context: Context, private val repo: Repository
             put("ringer", audio.ringerMode)
         } }
     }
-    fun close() { context.unregisterReceiver(receiver); audio.unregisterAudioDeviceCallback(callback); usage.reset() }
+    fun close() { context.unregisterReceiver(receiver); context.unregisterReceiver(bluetooth); audio.unregisterAudioDeviceCallback(callback); usage.reset() }
 }

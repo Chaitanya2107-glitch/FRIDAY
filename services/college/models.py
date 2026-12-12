@@ -1,9 +1,11 @@
 """Authoritative college input validation; all clocks are local, 24-hour time."""
 from datetime import date, datetime
+from pathlib import PureWindowsPath
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from core.alive_config import OddsType, OddsUnit
 
 
 def clock(value: str, optional=False) -> str:
@@ -66,7 +68,51 @@ class Slot(Strict):
 Kind = Literal['assignment', 'homework', 'exam', 'project', 'other']
 
 
-class Deadline(Strict):
+def focus_key(value: str) -> tuple[str, str]:
+    path = PureWindowsPath(value)
+    if (path.is_absolute() and len(path.drive) == 2 and path.name and '..' not in path.parts
+            and not any(c in '<>:"|?*' or ord(c) < 32 for part in path.parts[1:] for c in part)):
+        return 'file', path.as_posix().casefold()
+    if re.fullmatch(r'[a-z0-9][a-z0-9_. -]*', value, re.ASCII | re.I):
+        return 'app', value.casefold().removesuffix('.exe')
+    raise ValueError('Use an executable name such as Code.exe or an absolute Windows file path.')
+
+
+Effort = Annotated[float, Field(ge=0, le=1_000_000, allow_inf_nan=False)]
+
+
+class Estimate(Strict):
+    odds_type: OddsType | None = None
+    odds_unit: OddsUnit = 'task'
+    odds_size: Effort | None = None
+    odds_remaining: Effort | None = None
+    odds_focus: str = Field(default='', max_length=512)
+
+    @field_validator('odds_size', 'odds_remaining', mode='before')
+    @classmethod
+    def decimal_field(cls, value):
+        if isinstance(value, str):
+            value = value.strip()
+            return float(value) if value else None
+        return value
+
+    @field_validator('odds_focus')
+    @classmethod
+    def target(cls, value):
+        if value:
+            focus_key(value)
+        return value
+
+    @model_validator(mode='after')
+    def effort(self):
+        if self.odds_size == 0:
+            raise ValueError('Estimated work size must be above zero.')
+        if self.odds_remaining is not None and (self.odds_size is None or self.odds_remaining > self.odds_size):
+            raise ValueError('Remaining units need a total estimate at least that large.')
+        return self
+
+
+class Deadline(Estimate):
     what: str = Field(min_length=1, max_length=200)
     due: str
     kind: Kind = 'assignment'
@@ -81,7 +127,7 @@ class Deadline(Strict):
         return local_due(value)
 
 
-class Exam(Strict):
+class Exam(Estimate):
     subject: str = Field(min_length=1, max_length=120)
     date: str = Field(pattern=r'^\d{4}-\d{2}-\d{2}$')
     time: str = '09:00'

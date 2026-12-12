@@ -2,6 +2,10 @@ package dev.friday.companion
 
 data class Explanation(val name: String, val text: String)
 val explanations = linkedMapOf(
+    "app_category" to Explanation("Context · foreground category", "Usage Access reads foreground changes. FRIDAY shares only Android app category numbers and usage times. Leave the separate App usage switch off for category-only sharing."),
+    "notification_counts" to Explanation("Context · notification counts", "Notification access allows counting active notifications by Android app category. Only totals leave the phone. Leave the separate Notification metadata switch off for counts-only sharing."),
+    "wifi_proximity" to Explanation("Context · laptop Wi-Fi proximity", "Remember the Wi-Fi network shared with the laptop. Location access is needed to identify it on Android. Only near/away is sent. This detects leaving the network, which can cover more than one room."),
+    "bluetooth_proximity" to Explanation("Context · laptop Bluetooth proximity", "Nearby devices access observes the actual connection to your paired laptop. Select the laptop below. Only near/away is sent. A Bluetooth pairing without a live connection cannot detect distance."),
     "app_usage" to Explanation("App usage", "Usage Access lets FRIDAY read foreground app changes while your screen is on, about every 15 seconds. It sends package, app label, Android category and interval times. No screen contents, typing or accessibility data. Android will open its Usage Access settings next."),
     "screen" to Explanation("Screen", "Share screen on/off and unlock count. No screenshots or contents are captured. No special Android permission is needed."),
     "battery" to Explanation("Battery", "Share battery percentage and whether the phone is charging. No special Android permission is needed. Heartbeats include battery only while this signal is enabled."),

@@ -64,7 +64,11 @@ def action(value):
     if not isinstance(value, dict):
         raise ValueError('Each rule action must be an object.')
     kind = value.get('type')
-    if kind == 'start_scene':
+    if kind == 'run_protocol':
+        fields(value, ('type', 'name'))
+        from plugins.scenes.protocols import protocol_key
+        protocol_key(value['name'])
+    elif kind == 'start_scene':
         fields(value, ('type', 'name'))
         from plugins.scenes.catalog import key
         key(value['name'])
@@ -80,7 +84,7 @@ def action(value):
     elif kind == 'read_due_today':
         fields(value, ('type',))
     else:
-        raise ValueError('Only reviewed scene, card, phone notice/mode and due-today actions are supported.')
+        raise ValueError('Choose a scene, protocol, card, phone action or due-today briefing.')
 
 
 def validate(value):
@@ -90,6 +94,8 @@ def validate(value):
         raise ValueError('Use one to eight finite actions.')
     for row in value['actions']:
         action(row)
+    if len(value['actions']) != 1 and any(row['type'] == 'run_protocol' for row in value['actions']):
+        raise ValueError('Use the protocol as the rule’s single action. Put its steps in the protocol.')
     scene_positions = [i for i, row in enumerate(value['actions']) if row['type'] == 'start_scene']
     if len(scene_positions) > 1 or scene_positions and scene_positions != [0]:
         raise ValueError('A rule may start one scene, as its first action.')
@@ -104,15 +110,20 @@ def digest(value):
 def parse(text):
     """Unknown language returns None; recognized malformed grammar raises ValueError."""
     source = text.strip().rstrip('.!?')
-    parts = re.fullmatch(r'when i (reach|arrive at|leave) (.+?) (start .+? mode|tell me what is due today)', source, re.I)
+    operation = r'start .+? mode|run protocol .+?'
+    def effect(phrase):
+        if phrase.lower() == 'tell me what is due today':
+            return dict(type='read_due_today')
+        if phrase.lower().startswith('run protocol '):
+            return dict(type='run_protocol', name=phrase[13:].strip())
+        return dict(type='start_scene', name=phrase[6:-5].strip().lower())
+
+    parts = re.fullmatch(r'when i (reach|arrive at|leave) (.+?) (' + operation + r'|tell me what is due today)', source, re.I)
     if parts:
         event = 'leave' if parts[1].lower() == 'leave' else 'arrive'
         place = label(parts[2].lower())
-        operation = parts[3]
-        actions = [{'type': 'read_due_today'}] if operation.lower() == 'tell me what is due today' else [
-            {'type': 'start_scene', 'name': operation[6:-5].strip().lower()}]
-        return validate(dict(trigger=dict(type='presence', event=event, place=place), conditions={}, actions=actions))
-    parts = re.fullmatch(r'at (\d{1,2})(?::(\d{2}))?\s*(am|pm)? start (.+?) mode', source, re.I)
+        return validate(dict(trigger=dict(type='presence', event=event, place=place), conditions={}, actions=[effect(parts[3])]))
+    parts = re.fullmatch(r'at (\d{1,2})(?::(\d{2}))?\s*(am|pm)? (' + operation + ')', source, re.I)
     if parts:
         hour, minute = int(parts[1]), int(parts[2] or 0)
         if parts[3]:
@@ -120,7 +131,7 @@ def parse(text):
                 raise ValueError('Use a time from 1 to 12 with am/pm.')
             hour = hour % 12 + (12 if parts[3].lower() == 'pm' else 0)
         return validate(dict(trigger=dict(type='time', at=clock(f'{hour:02}:{minute:02}')), conditions={},
-                             actions=[dict(type='start_scene', name=parts[4].lower())]))
+                             actions=[effect(parts[4])]))
     return None
 
 
@@ -130,7 +141,8 @@ def preview(value):
     lines = [when + ':']
     for row in value['actions']:
         kind = row['type']
-        lines.append('Start ' + row['name'] + ' mode.' if kind == 'start_scene' else 'Read what is due today.' if kind == 'read_due_today'
+        lines.append('Run the ' + row['name'] + ' protocol.' if kind == 'run_protocol' else
+                     'Start ' + row['name'] + ' mode.' if kind == 'start_scene' else 'Read what is due today.' if kind == 'read_due_today'
                      else 'Set phone ' + next(k + ' to ' + str(v) for k, v in row.items() if k != 'type') if kind == 'phone_mode'
                      else ('Send phone notice: ' if kind == 'phone_notice' else 'Show card: ') + row['text'])
     if value['conditions']:

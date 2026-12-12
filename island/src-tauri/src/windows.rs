@@ -21,8 +21,6 @@ pub struct HitRect {
 }
 #[derive(Clone, Serialize)]
 pub struct Pointer {
-    x: f64,
-    y: f64,
     reveal: bool,
 }
 
@@ -264,7 +262,11 @@ pub fn start(app: tauri::AppHandle, receiver: std::sync::mpsc::Receiver<Hotkeys>
                     if tick_hud { crate::hud::tick(&ui); }
                 });
             }
-            let suppressed = app.state::<crate::AppState>().runtime.lock().unwrap().display_suppressed;
+            let (suppressed, hidden) = {
+                let state = app.state::<crate::AppState>();
+                let runtime = state.runtime.lock().unwrap();
+                (runtime.display_suppressed, runtime.mode == "hidden")
+            };
             if let Ok(hotkeys) = receiver.try_recv() {
                 let mut errors = register(&hotkeys);
                 match parse_dismiss(&hotkeys.dismiss) {
@@ -321,25 +323,14 @@ pub fn start(app: tauri::AppHandle, receiver: std::sync::mpsc::Receiver<Hotkeys>
                     }
                 }
                 let mut point: POINT = zeroed();
-                if !suppressed && GetCursorPos(&mut point) != 0 && last_pointer != (point.x, point.y) {
+                if hidden && !suppressed && GetCursorPos(&mut point) != 0 && last_pointer != (point.x, point.y) {
                     last_pointer = (point.x, point.y);
-                    if let (Ok(pos), Ok(scale), Ok(Some(primary))) = (
-                        window.inner_position(),
-                        window.scale_factor(),
-                        window.primary_monitor(),
-                    ) {
+                    if let (Ok(scale), Ok(Some(primary))) = (window.scale_factor(), window.primary_monitor()) {
                         let center = primary.position().x + (primary.size().width / 2) as i32;
                         let reveal = (point.x - center).abs() < (145.0 * scale) as i32
                             && point.y >= primary.position().y
                             && point.y < primary.position().y + (8.0 * scale) as i32;
-                        let _ = app.emit(
-                            "pointer",
-                            Pointer {
-                                x: (point.x - pos.x) as f64 / scale,
-                                y: (point.y - pos.y) as f64 / scale,
-                                reveal,
-                            },
-                        );
+                        if reveal { let _ = app.emit("pointer", Pointer { reveal }); }
                     }
                 }
             }

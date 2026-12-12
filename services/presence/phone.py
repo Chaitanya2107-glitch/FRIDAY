@@ -25,11 +25,17 @@ def capabilities(service, device):
     return (row.get('metadata') or {}).get('capabilities', {})
 
 
-def send(kind, payload, ttl=900):
+def mode_target():
+    return _device()[1]['id']
+
+
+def send(kind, payload, ttl=900, *, expected_device=None):
     from services.automation.intent import remote_request
     if remote_request.get():
         raise Denied('local_only')
     service, device, data = _device()
+    if expected_device is not None and device['id'] != expected_device:
+        raise Denied('phone_mode_device_changed')
     caps = capabilities(service, device)
     if kind in {'mode', 'phone_mode'}:
         owner = payload.get('owner', payload.get('token', payload.get('restore_owner')))
@@ -88,8 +94,10 @@ def send(kind, payload, ttl=900):
     return identity
 
 
-def cancel(identity):
+def cancel(identity, *, expected_device=None):
     service, device, data = _device()
+    if expected_device is not None and device['id'] != expected_device:
+        raise Denied('phone_mode_device_changed')
     with data.db() as db:
         row = db.execute('SELECT type,payload,delivered FROM outbox WHERE device=? AND id=?', (device['id'], identity)).fetchone()
         if not row:
@@ -100,9 +108,15 @@ def cancel(identity):
             db.execute('DELETE FROM outbox WHERE id=? AND device=?', (identity, device['id']))
             return True
     if row['type'] == 'phone_mode':
-        send('mode', dict(restore_owner=payload['token'], mode=payload['mode']))
+        send('mode', dict(restore_owner=payload['token'], mode=payload['mode']), expected_device=expected_device)
         return True
     if row['type'] == 'notice' and payload.get('owner'):
         send('notice_cancel', dict(cancel_owner=payload['owner']))
         return True  # Cancels the visible notification; cannot undo reading it.
     return False
+
+
+def undo_mode(token):
+    if not token.get('id') or not cancel(token['id'], expected_device=token['device']):
+        send('mode', dict(restore_owner=token['owner'], mode=token['mode']), expected_device=token['device'])
+    return 'Phone mode cancellation or restoration requested.'

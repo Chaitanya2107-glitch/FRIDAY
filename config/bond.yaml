@@ -1,0 +1,86 @@
+# Settings for the opt-in Bond Ledger. Turn on sensors.bond in alive.json.
+# Scores run from 0 to 100. Score weights apply at most daily_cap times per cue.
+weights:
+  presence: {daily_cap: 1, points: {trust: 0.5, familiarity: 2.5, banter_license: 0.35}}
+  consistency: {daily_cap: 1, points: {familiarity: 0.65}}
+  help_accepted: {daily_cap: 2, points: {trust: 2.0, familiarity: 0.6, care_license: 2.5}}
+  laughter: {daily_cap: 2, points: {familiarity: 0.5, banter_license: 2.4}}
+  thanks: {daily_cap: 2, points: {trust: 1, familiarity: 0.25, banter_license: 0.25}}
+  milestone: {daily_cap: 1, points: {trust: 1.5, familiarity: 0.5}}
+# Second and later cues of the same type contribute progressively less.
+repeat_scale: 0.4
+# Maximum combined gain per score in one local calendar day.
+daily_gain: {trust: 5, familiarity: 5, banter_license: 4, care_license: 5}
+# After a break, optional familiarity and banter become less current.
+freshness_grace_days: 4
+freshness_half_life_days: {familiarity: 24, banter_license: 12}
+# Ordered minimum scores and distinct active days for each reply style tier.
+tiers:
+  - {name: standard, active_days: 0, minimum: {}, roast_level: 0, behaviours: []}
+  - {name: familiar, active_days: 5, minimum: {trust: 5, familiarity: 12}, roast_level: 0, behaviours: [opinions]}
+  - name: playful
+    active_days: 14
+    minimum: {trust: 16, familiarity: 32, banter_license: 18}
+    roast_level: 1
+    behaviours: [opinions, teasing_procrastination, unprompted_checkins]
+  - name: varied
+    active_days: 24
+    minimum: {trust: 28, familiarity: 50, banter_license: 30}
+    roast_level: 2
+    behaviours: [opinions, teasing_procrastination, unprompted_checkins, late_night_concern, inside_jokes, pet_names, nicknames]
+  - name: customized
+    active_days: 38
+    minimum: {trust: 45, familiarity: 70, banter_license: 50}
+    roast_level: 3
+    behaviours: [opinions, teasing_procrastination, unprompted_checkins, late_night_concern, inside_jokes, pet_names, nicknames, wagers]
+# Optional styles are explicit choices. Names are owner-chosen and wagers are a hook for no-stakes games.
+opt_in:
+  pet_names: false
+  nicknames: false
+  teasing_procrastination: false
+  unprompted_checkins: false
+  late_night_concern: false
+  opinions: false
+  inside_jokes: false
+  wagers: false
+care_minimum: 10  # Accepted-help score needed for an optional task check-in.
+
+# Standalone feedback phrases only. Quick positive replies require a recent known joke.
+thanks: ['thanks', 'thank you', 'thanks friday', 'thank you friday', 'thanks yaar', 'shukriya', 'thanks for helping']
+helpful: ['that helped', 'that worked', 'thanks that helped', 'yes that helped']
+laughter: ['lol', 'haha', 'ha ha', 'lmao', '😂', '🤣', '😄']
+quick_positive: ['good one', 'that was funny', 'nice joke']
+quick_positive_seconds: 90
+# Owner boundaries and stress quiet optional styles. Stress is held in memory only.
+boundary: ['stop joking', 'stop teasing', 'stop roasting me', 'stop talking', 'please stop talking', 'be quiet', 'shut up', 'ugh just shut up', 'no more jokes', 'be serious', 'sarcasm off', 'chup ho ja', 'bas karo']
+playback_boundary: ['stop', 'stop it', 'okay stop', 'ok stop', 'enough', 'quiet', 'hush', 'silence']
+vent_prefixes: ['i need to vent', 'can i vent', 'i feel overwhelmed', "i'm overwhelmed", 'i am overwhelmed']
+boundary_pause_minutes: 60
+stress_pause_minutes: 30
+max_turn_characters: 4000  # Skip scoring or counting mentions in longer submissions.
+
+# Add labels consciously, then separately enable sensors.bond_mentions. Ids key the numeric counts.
+# Example: friday: {name: FRIDAY, kind: project, aliases: ['f.r.i.d.a.y']}
+labels: {}
+mention_daily_cap: 3  # Maximum counted mentions of each label per day.
+mention_minimum: 3  # Display a label after several mentions.
+
+# Process new opted-in activity/task receipts in bounded batches.
+tick_seconds: 10
+event_batch: 128
+receipt_days: 30  # Keep decision details for this many days.
+# Style notices wait for the request to end and are submitted once per newly reached tier.
+tier_notice:
+  enabled: true
+  delay_seconds: 12
+  window_minutes: 10
+  urgency: 0.15
+  line: 'Reply-style options updated.'
+# A neutral style cue can replace an otherwise eligible higher-tier proposal at most once per gap.
+fallback:
+  probability: 0.06
+  cooldown_hours: 72
+  delay_seconds: 12  # Give a requested roast turn time to finish before considering a substitute.
+  window_minutes: 5  # Drop stale requests rather than resurfacing them later.
+  urgency: 0.05
+  line: "I'll keep it light."

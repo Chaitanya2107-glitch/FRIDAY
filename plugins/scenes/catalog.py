@@ -8,6 +8,8 @@ import re
 
 from services import settings_store
 
+BODY_DOUBLE = 'body_double'
+
 
 def key(name: str) -> str:
     if not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z][a-zA-Z0-9 _-]{0,47}', name.strip()):
@@ -85,7 +87,11 @@ class Catalog:
         return '\n'.join(lines)
 
     def reload(self):
-        scenes, errors, aliases = {}, {}, {}
+        body_double = self.validate(dict(name='body double', aliases=['body double mode'],
+                                         description='Sync Mochi with your task and real breaks.',
+                                         actions=[], confirm_first_run=False))
+        body_double['hash'] = 'builtin-body-double'
+        scenes, errors, aliases = {BODY_DOUBLE: body_double}, {}, {'body double mode': BODY_DOUBLE}
         for path in sorted(self.folder.glob('*.json')):
             value = None
             try:
@@ -126,6 +132,8 @@ class Catalog:
 
     def distractions(self, name, app, add):
         scene = self.get(name)
+        if scene['key'] == BODY_DOUBLE:
+            raise ValueError('Body Double follows your task window. Configure it in your local alive settings.')
         self.registry.validate(dict(type='close_app', name=app))
         value = {k: v for k, v in scene.items() if k not in {'key', 'hash', 'path'}}
         value['distractions'] = [s for s in value['distractions'] if phrase(s) != phrase(app)]

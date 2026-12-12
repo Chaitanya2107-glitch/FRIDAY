@@ -394,7 +394,7 @@ async def _on_button(query: dict) -> None:
     if len(parts) != 3 or parts[0] != "b":
         return
     try:
-        reply = await asyncio.to_thread(buttons.respond, parts[1], parts[2])
+        reply = await asyncio.to_thread(buttons.respond, parts[1], parts[2], local=False)
     except FridayError as e:
         reply = e.message
     await say(chat_id, reply)

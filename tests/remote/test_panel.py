@@ -148,14 +148,17 @@ def test_status_partial_sources_and_schedule(remote, monkeypatch):
     monkeypatch.setattr(panel, 'plugin_state', lambda *_: (_ for _ in ()).throw(OSError()))
     class_row = dict(subject='Calculus', faculty='Dr Rao', start='09:00')
     monkeypatch.setattr(overview, 'class_status', lambda *a: dict(today=[class_row], next_class=class_row))
-    monkeypatch.setattr(overview, 'overview', lambda *a: dict(due_soon=[]))
-    monkeypatch.setattr(work, 'snapshot', lambda section: dict(items=[dict(what=section)]))
+    local = {'odds_focus': 'C:\\Private\\paper.md', 'odds_remaining': 1.5, 'completed_at': '2026-11-25T09:00'}
+    monkeypatch.setattr(overview, 'overview', lambda now: dict(due_soon=[dict(what='Paper', due=now.isoformat(), **local)]))
+    monkeypatch.setattr(work, 'snapshot', lambda section: dict(items=[dict(what=section, **local)]))
     status = remote.client.get('/remote/v1/status', headers=remote.signed()).json()
     assert status['battery']['percent'] == 83 and status['next_class']['faculty'] == 'Dr Rao'
     assert status['scene'] is None and status['errors']['scene'] == 'unavailable'
     schedule = remote.client.get('/remote/v1/schedule', headers=remote.signed(path='/remote/v1/schedule')).json()
     assert schedule['tomorrow'][0]['faculty'] == 'Dr Rao'
-    assert schedule['assignments'][0]['what'] == 'deadlines'
+    assert schedule['assignments'] == [{'what': 'deadlines'}]
+    assert schedule['exams'] == [{'what': 'exams'}]
+    assert not set(local) & status['due_today'][0].keys()
 
 
 def test_self_revocation_is_success_and_fences_future_requests(remote):
@@ -174,6 +177,20 @@ def test_signed_chat_stream_uses_ask_and_never_audits_text(remote, monkeypatch):
     assert response.status_code == 200 and 'event: reply' in response.text and 'A streamed answer' in response.text
     assert 'private question' not in remote.service.audit.path.read_text()
     assert post(remote, '/remote/v1/chat', dict(command='lock_pc', args={})).status_code == 404
+
+
+def test_pwa_signed_chat_uses_offline_science_with_steps_and_badge(remote, monkeypatch):
+    from services.remote import conversation
+
+    async def forbidden(*args):
+        pytest.fail("The phone calculation went to a model.")
+
+    monkeypatch.setattr(conversation, 'answer', forbidden)
+    response = post(remote, '/remote/v1/chat',
+                    dict(command='ask', args=dict(text='two x plus five equals eleven')))
+    assert response.status_code == 200 and 'event: reply' in response.text
+    assert 'x in {3}' in response.text and 'Working:' in response.text and 'Verified.' in response.text
+    assert 'x equals three' in response.text
 
 
 def test_event_stream_stops_on_revoke_and_unsubscribes(remote, monkeypatch):
@@ -216,6 +233,7 @@ def test_stream_projects_only_public_notices_and_schedule_fields(remote, monkeyp
         await anext(iterator)
         events.publish('response', 'private chat')
         events.publish('notification', 'public reminder')
+        bus.publish('mood.changed', {'mood': 'bright', 'inner_weather': {'valence': .9}}, plugin_id='inner-weather')
         bus.publish('schedule.due_soon', dict(title='Report', due_at='2026-11-14', secret='hidden'))
         due = await anext(iterator)
         assert 'Report' in due and 'due_at' in due and 'hidden' not in due

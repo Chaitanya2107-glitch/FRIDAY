@@ -1,4 +1,5 @@
 import hashlib
+from io import BytesIO
 import json
 import sqlite3
 import uuid
@@ -127,6 +128,54 @@ def test_file_chunks_quarantine_hash_audit_and_no_search(remote):
     phone_files = PhoneFiles(remote.service, store(remote.service))
     phone_files.forget(remote.device['id'])
     assert not destination.exists()
+
+
+def test_quarantined_photo_is_never_solved_until_its_device_confirms(remote, monkeypatch):
+    from PIL import Image
+    from services import ocr, science
+    from services.computation.engine import EngineResult, Verification
+
+    scoped(remote)
+    save(remote.service.directory / 'companion.json', {'quarantine': str(remote.service.directory / 'received'),
+                                                      'index_received_files': True})
+    jpeg = BytesIO()
+    Image.new('RGB', (100, 100), 'white').save(jpeg, 'JPEG')
+    content = jpeg.getvalue()
+    details = dict(name='problem.jpg', size=len(content), sha256=hashlib.sha256(content).hexdigest(), ocr=True)
+    identity = send(remote, 'phone/file/begin', details).json()['id']
+    files = store(remote.service)
+    owner = remote.device['id']
+    monkeypatch.setattr(ocr, 'recognize', lambda _img: ocr.Draft('2x=99', 33))
+    calls = []
+
+    def compute(text):
+        calls.append(text)
+        return EngineResult(True, 'algebra', 'x = 2', verification=Verification('verified', 'Substitution.'))
+
+    monkeypatch.setattr(science, 'compute', compute)
+    assert send(remote, 'phone/ocr/scan', dict(id=identity)).status_code == 404
+    assert send(remote, 'phone/file/chunk', dict(id=identity, offset=0, data=b64(content))).status_code == 200
+    assert send(remote, 'phone/file/finish', dict(id=identity)).status_code == 200
+    quarantine = remote.service.directory / 'received' / 'ocr'
+    assert (quarantine / '.nosearch').is_file() and (quarantine / (identity + '-problem.jpg')).read_bytes() == content
+    assert not files.inbox(owner) and not calls
+    assert send(remote, 'phone/ocr/scan', dict(id=identity)).json() == {'queued': True}
+    assert send(remote, 'phone/ocr/scan', dict(id=identity)).json() == {'queued': True}
+    review, = files.inbox(owner)
+    assert review['type'] == 'ocr_review' and review['payload']['needs_typing']
+    assert not files.inbox('a different device') and calls == []
+    args = dict(id=review['id'], token=review['payload']['token'], confirmed=True)
+    assert send(remote, 'phone/ocr/confirm', {**args, 'confirmed': False, 'text': '2x=4'}).status_code == 404
+    assert send(remote, 'phone/ocr/confirm', {**args, 'token': uuid.uuid4().hex, 'text': '2x=4'}).status_code == 404
+    assert send(remote, 'phone/ocr/confirm', args).status_code == 404
+    assert calls == []
+    files.ack(owner, [review['id']])
+    assert send(remote, 'phone/ocr/confirm', {**args, 'text': '2x=4'}).json() == {'queued': True}
+    answer, = files.inbox(owner)
+    assert answer['type'] == 'ocr_result' and answer['payload']['verification'] == 'verified'
+    assert 'x = 2' in answer['payload']['text'] and not files.inbox('a different device')
+    assert send(remote, 'phone/ocr/confirm', {**args, 'text': '2x=9'}).status_code == 404
+    assert calls == ['2x=4']
 
 
 def test_file_invalid_caps_offsets_digest_and_scope(remote):

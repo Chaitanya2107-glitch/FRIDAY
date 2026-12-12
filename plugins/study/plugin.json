@@ -1,0 +1,11 @@
+{
+  "id": "study",
+  "name": "Study Tools",
+  "version": "1.0.0",
+  "api_version": 1,
+  "description": "Offline verified quizzes, exam planning, lab reports, and simulations.",
+  "author": "FRIDAY",
+  "entry": "main.py",
+  "permissions": ["events", "files", "ui"],
+  "enabled_by_default": true
+}

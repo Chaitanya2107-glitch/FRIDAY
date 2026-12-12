@@ -60,8 +60,8 @@ class MainActivity : ComponentActivity() {
     val special = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val signal = pendingSpecial; pendingSpecial = null
         val allowed = when (signal) {
-            "app_usage" -> activity.hasUsageAccess()
-            "media", "notifications" -> NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
+            "app_usage", "app_category" -> activity.hasUsageAccess()
+            "media", "notifications", "notification_counts" -> NotificationManagerCompat.getEnabledListenerPackages(activity).contains(activity.packageName)
             "places" -> activity.granted(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
             else -> false
         }
@@ -83,11 +83,13 @@ class MainActivity : ComponentActivity() {
     }
     fun requestSignal(signal: String) {
         when (signal) {
-            "app_usage" -> { pendingSpecial = signal; special.launch(Intent(AndroidSettings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${activity.packageName}"))) }
-            "media", "notifications" -> { pendingSpecial = signal; special.launch(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            "app_usage", "app_category" -> { pendingSpecial = signal; special.launch(Intent(AndroidSettings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${activity.packageName}"))) }
+            "media", "notifications", "notification_counts" -> { pendingSpecial = signal; special.launch(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
             "motion" -> { pending = signal; permissions.launch(arrayOf(Manifest.permission.ACTIVITY_RECOGNITION)) }
             "places" -> { pending = signal; permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
-            "audio_devices" -> if (Build.VERSION.SDK_INT >= 31) { pending = signal; permissions.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)) } else enable(signal)
+            "audio_devices", "bluetooth_proximity" -> if (Build.VERSION.SDK_INT >= 31) { pending = signal; permissions.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT)) } else enable(signal)
+            "wifi_proximity" -> if (activity.granted(Manifest.permission.ACCESS_FINE_LOCATION)) enable(signal)
+                else { pending = signal; permissions.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
             "sleep", "steps" -> {
                 if (HealthConnectClient.getSdkStatus(activity) != HealthConnectClient.SDK_AVAILABLE) status = "Health Connect is not available. Install/open it on this phone first."
                 else { pending = signal; health.launch(setOf(if (signal == "sleep") HealthPermission.getReadPermission(SleepSessionRecord::class) else HealthPermission.getReadPermission(StepsRecord::class))) }
@@ -106,6 +108,7 @@ class MainActivity : ComponentActivity() {
         else {
             Text(status)
             if (System.currentTimeMillis() < settings.pausedUntil()) Text("Everything is paused for up to one hour. Buffered events will not upload during the pause.")
+            VoiceControls(activity)
             explanations.forEach { (signal, copy) ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(copy.name, Modifier.weight(1f))
@@ -121,7 +124,7 @@ class MainActivity : ComponentActivity() {
             Button(onClick = { settings.pauseHour(); repo.presence.disconnect(); revision++; start() }) { Text("Pause everything for 1 hour") }
             OutlinedButton(onClick = { settings.resume(); revision++; start() }) { Text("Resume sharing / restart service") }
             OutlinedButton(onClick = { explanation = "battery_exemption" }) { Text("Explain battery optimisation exemption") }
-            if (settings.enabled("network")) {
+            if (settings.enabled("network") || settings.enabled("wifi_proximity")) {
                 OutlinedButton(onClick = {
                     if (!activity.granted(Manifest.permission.ACCESS_FINE_LOCATION)) explanation = "wifi_identity"
                     else {
@@ -129,6 +132,18 @@ class MainActivity : ComponentActivity() {
                         if (hash != null) { settings.homeHash = hash; status = "Salted home Wi-Fi hash saved. No Wi-Fi name stored." } else status = "Wi-Fi identity unavailable. Connect Wi-Fi and enable Location on the phone."
                     }
                 }) { Text("Remember current Wi-Fi as home") }
+            }
+            if (settings.enabled("bluetooth_proximity")) {
+                val pairedDevices = runCatching {
+                    activity.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter.bondedDevices
+                        .map { it.address to (it.name ?: it.address) }
+                }.getOrDefault(emptyList())
+                Text("Laptop Bluetooth device")
+                pairedDevices.forEach { (address, name) ->
+                    OutlinedButton(onClick = { settings.laptopBluetooth = address; revision++; start() }) {
+                        Text(if (settings.laptopBluetooth == address) "$name (selected)" else name)
+                    }
+                }
             }
             if (settings.enabled("sleep") || settings.enabled("steps")) OutlinedButton(onClick = { explanation = "health_background" }) { Text("Optional background Health aggregates") }
             SharingControls(activity, revision, onChanged = { revision++; start() }, explain = { explanation = it })

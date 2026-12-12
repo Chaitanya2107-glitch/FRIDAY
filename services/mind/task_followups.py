@@ -6,6 +6,7 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime
+from hashlib import blake2b
 
 from core.logger import logger
 from services.mind.workspace import workspace
@@ -90,7 +91,11 @@ def _describe(snapshot):
     return text, reason
 
 
-def offer(now):
+def _fingerprint(snapshot, token):
+    return blake2b(json.dumps(snapshot, sort_keys=True).encode(), key=token.encode(), digest_size=16).digest()
+
+
+def offer(now, *, adaptive=False):
     """Reserve at most one candidate; selection is not a notification or a task action."""
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -108,26 +113,40 @@ def offer(now):
         if not ranked:
             return None
         snapshot = ranked[0]
-        text, reason = _describe(snapshot)
         token = uuid.uuid4().hex
-        db.execute("INSERT INTO workspace_followups(token,task_id,snapshot,text,reason,created,expires,state) "
-                   "VALUES(?,?,?,?,?,?,?,'candidate')", (token, snapshot["task"]["id"], json.dumps(snapshot),
-                                                        text, reason, now.timestamp(), now.timestamp() + 600))
+        text, reason = ("", "") if adaptive else _describe(snapshot)
+        saved = _fingerprint(snapshot, token) if adaptive else json.dumps(snapshot)
+        offer_id = db.execute("INSERT INTO workspace_followups(token,task_id,snapshot,text,reason,created,expires,state) "
+                              "VALUES(?,?,?,?,?,?,?,'candidate')", (token, snapshot["task"]["id"], saved,
+                                                                   text, reason, now.timestamp(), now.timestamp() + 600)).lastrowid
         logger.debug("Reserved task follow-up for task %s", snapshot["task"]["id"])
-        return {"token": token, "task_id": snapshot["task"]["id"], "text": text, "reason": reason,
+        return {"token": token, "offer_id": offer_id, "task_id": snapshot["task"]["id"], "text": text, "reason": reason,
                 "basis": {"source": "owner_saved_workspace", **snapshot, "reason": reason}}
 
 
 def _current(db, token, now, states):
     row = db.execute("SELECT * FROM workspace_followups WHERE token=?", (token,)).fetchone()
-    return (dict(row) if row and row["state"] in states and row["expires"] > now.timestamp()
-            and _allowed(db, row["task_id"], now)
-            and _snapshot(db, row["task_id"]) == json.loads(row["snapshot"]) else None)
+    if not row or row["state"] not in states or row["expires"] <= now.timestamp() or not _allowed(db, row["task_id"], now):
+        return None
+    snapshot = _snapshot(db, row["task_id"])
+    saved = row["snapshot"]
+    if snapshot is None:
+        return None
+    if isinstance(saved, bytes):
+        if saved != _fingerprint(snapshot, token):
+            return None
+        text, reason = _describe(snapshot)
+        return dict(row, snapshot=json.dumps(snapshot), text=text, reason=reason)
+    return dict(row) if snapshot == json.loads(saved) else None
 
 
 def current(token, now):
     with _db() as db:
         return bool(_current(db, token, now, {"candidate"}))
+
+
+def still_submitting(db, token, now):
+    return bool(_current(db, token, now, {"submitting"}))
 
 
 def control(verb, task_id, now):
@@ -166,31 +185,44 @@ def claim(token, now):
 def _claim(token, now):
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = _current(db, token, now, {"candidate"})
-        if not row:
-            return False
-        latest = db.execute("SELECT MAX(sent_at) FROM workspace_followups").fetchone()[0] or 0
-        midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        count = db.execute("SELECT COUNT(*) FROM workspace_followups WHERE sent_at>=? AND sent_at>0", (midnight,)).fetchone()[0]
-        if (latest and now.timestamp() - latest < SENT_GAP) or count >= DAILY_LIMIT:
-            return False
-        db.execute("UPDATE workspace_followups SET state='submitting',sent_at=?,expires=? WHERE token=?",
-                   (now.timestamp(), now.timestamp() + 12 * HOUR, token))
-        db.execute("INSERT INTO workspace_followup_preferences(task_id,streak) VALUES(?,1) "
-                   "ON CONFLICT(task_id) DO UPDATE SET streak=MIN(4,streak+1)", (row["task_id"],))
-        return True
+        return claim_in(db, token, now)
+
+
+def claimable(db, token, now):
+    row = _current(db, token, now, {"candidate"})
+    if not row:
+        return None
+    latest = db.execute("SELECT MAX(sent_at) FROM workspace_followups").fetchone()[0] or 0
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    count = db.execute("SELECT COUNT(*) FROM workspace_followups WHERE sent_at>=? AND sent_at>0", (midnight,)).fetchone()[0]
+    return None if (latest and now.timestamp() - latest < SENT_GAP) or count >= DAILY_LIMIT else row
+
+
+def claim_in(db, token, now):
+    if not (row := claimable(db, token, now)):
+        return False
+    db.execute("UPDATE workspace_followups SET state='submitting',sent_at=?,expires=? WHERE token=?",
+               (now.timestamp(), now.timestamp() + 12 * HOUR, token))
+    db.execute("INSERT INTO workspace_followup_preferences(task_id,streak) VALUES(?,1) "
+               "ON CONFLICT(task_id) DO UPDATE SET streak=MIN(4,streak+1)", (row["task_id"],))
+    return True
 
 
 def settle(token, state, decision_id, now):
     if state not in {"withheld", "submitted", "failed", "uncertain"}:
         raise ValueError("Unknown followup delivery state.")
-    from services.mind import reference_context
     with _db() as db:
         db.execute("BEGIN IMMEDIATE")
-        changed = db.execute("UPDATE workspace_followups SET state=?,decision_id=? WHERE token=? AND state=?",
-                             (state, decision_id, token, "candidate" if state == "withheld" else "submitting")).rowcount
-        if changed and state == "submitted" and _current(db, token, now, {"submitted"}):
-            reference_context.remember(db, "task_followup", {"token": token})
+        settle_in(db, token, state, decision_id, now)
+
+
+def settle_in(db, token, state, decision_id, now, *, reference_expires=None):
+    from services.mind import reference_context
+
+    changed = db.execute("UPDATE workspace_followups SET state=?,decision_id=? WHERE token=? AND state=?",
+                         (state, decision_id, token, "candidate" if state == "withheld" else "submitting")).rowcount
+    if changed and state == "submitted" and _current(db, token, now, {"submitted"}):
+        reference_context.remember(db, "task_followup", {"token": token}, expires=reference_expires)
 
 
 def respond(token, verb, now, *, context=None):
@@ -244,7 +276,9 @@ def status(now):
         lines.append(f'{label}: stopped.' if pref["muted"] else f'{label}: paused until {datetime.fromtimestamp(pref["snoozed_until"]):%Y-%m-%d %H:%M}.')
     for row in rows:
         state = "uncertain (interrupted submission; not replayed)" if row["state"] == "submitting" else row["state"]
-        lines.append(f'{row["text"]}\nState: {state}. Why: {row["reason"]}')
+        text = row["text"] or f'Follow-up for task #{row["task_id"]}.'
+        reason = row["reason"] or "Saved work was eligible for a check-in."
+        lines.append(f'{text}\nState: {state}. Why: {reason}')
     if not rows:
         lines.append("No task followups yet. Save tasks and goals; recent progress and paused work are left alone.")
     return "\n".join(lines)
@@ -268,14 +302,26 @@ def deliverable(token, now):
 async def tick(now, busy, idle):
     from core.config import config
     from services.mind import talk, notifications
+    from services.mind.push import NudgeRequest, NudgeTarget, local_bandit
     from services.proactive import watcher, buttons
     try:
-        if not config.NOTIFICATION_REVIEW_ENABLED or not await asyncio.to_thread(attention, now, busy, idle):
+        bandit = await asyncio.to_thread(local_bandit)
+        if (bandit is None and not config.NOTIFICATION_REVIEW_ENABLED) or not await asyncio.to_thread(attention, now, busy, idle):
             return False
         if await asyncio.to_thread(talk.mic_in_use):
             return False
-        if not (item := await asyncio.to_thread(offer, now)):
+        if not (item := await asyncio.to_thread(offer, now, adaptive=bandit is not None)):
             return False
+        if bandit is not None:
+            task, goal = item["basis"]["task"], item["basis"]["goal"]
+            request = NudgeRequest(goal["title"] if goal else "Continue saved work",
+                                   NudgeTarget('task', task["id"], task["title"]),
+                                   stale_days=max(0, int((now.timestamp() - task["updated"]) // DAY)),
+                                   offer=item["offer_id"])
+            selected = await asyncio.to_thread(bandit.request, request)
+            # Held or silent decisions leave the producer's sent counters untouched.
+            await asyncio.to_thread(settle, item["token"], 'withheld', None, now)
+            return selected is not None
         await notifications.notify(item["text"], buttons.offer("task_followup", followup=item["token"]),
                                    kind="task_followup", subject=item["token"], transport=watcher.show_toast, now=now,
                                    basis=item["basis"])

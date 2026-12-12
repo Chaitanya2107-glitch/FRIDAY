@@ -1,53 +1,23 @@
-"""
-services/voice/wake.py
-
-"Hey Friday" — only while the user has switched it on (tray toggle / Ctrl+Alt+H).
-
-The microphone is read continuously; the Silero voice-activity model (the same
-one the recorder uses) finds where each utterance starts and ends, and only
-then is it transcribed with the speech model already loaded for voice commands.
-An utterance that *starts* with a wake phrase ("hey friday", "ok friday") wakes
-FRIDAY, and whatever follows it is the command — "Hey Friday, work mode" in one
-breath. A bare "Hey Friday" keeps the mic open for COMMAND_WAIT_SECONDS: the next
-utterance is the command ("Hey Friday … open Notepad" after a breath). Nothing else is logged or kept.
-
-Interrupting: while FRIDAY is talking, its own voice comes back through the mic,
-so utterances never end cleanly and "Hey Friday" lands mid-way through one.
-Then, every second, the last few seconds are transcribed and the wake phrase is
-looked for anywhere in them — unless FRIDAY itself is saying it. When found,
-FRIDAY stops talking at once and listening carries on until the user finishes.
-
-Audio is ignored while the voice hotkey is already listening.
-
-Every wake is logged in memory/wake_log.jsonl — only when, and whether it was a mistake
-(nothing said after it, or "false alarm" / "I wasn't talking to you"), never what was heard —
-so false triggers can be counted ("how many false wakes").
-"""
+"""Optional openWakeWord standby. Wake history records counts and timing only."""
 
 import json
 import re
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import NamedTuple
 
-import numpy as np
-
 from core.config import config
 from core.errors import FridayError
 from core.logger import logger
-from services.voice.recorder import CHUNK_SAMPLES, SAMPLE_RATE, _open_microphone, _speech_segments
+from services.voice import options
+from services.voice.audio import BargeIn
+from services.voice.recorder import _open_microphone, _speech_segments, finish_command, recorder
 
-CHECKS_EVERY_CHUNKS = 3     # look for speech every 0.3 s
-RECENT_SECONDS = 1.0        # how much audio each check looks at
-END_SILENCE_SECONDS = 0.6   # an utterance ends after this much quiet
-PREROLL_SECONDS = 0.5       # audio kept from just before speech was noticed
-MAX_UTTERANCE_SECONDS = 10
-INTERRUPT_WINDOW_SECONDS = 3  # while FRIDAY talks: how much recent audio each check transcribes
-INTERRUPT_CHECK_SECONDS = 1
-COMMAND_WAIT_SECONDS = 2.0  # after a bare "Hey Friday": how long the command may take to start
-TAKEOVER_SECONDS = 2        # a wait that was just switched off takes a moment to let go of the mic
+MAX_UTTERANCE_SECONDS = 12
+TAKEOVER_SECONDS = 2
 LOG_PATH = config.MEMORY_DIR / "wake_log.jsonl"  # tests point this elsewhere
 STATS_DAYS = 7
 
@@ -58,7 +28,8 @@ class WakeTimeout(FridayError):
 
 class Wake(NamedTuple):
     command: str       # what followed the wake phrase ("" = nothing yet)
-    interrupted: bool  # said over FRIDAY while it was talking (FRIDAY has already stopped)
+    interrupted: bool
+    score: float | None = None
 
 
 def _phrase_pattern(phrase: str) -> str:
@@ -90,15 +61,10 @@ def match_wake(
 
 
 class WakeListener:
-    def __init__(self, transcribe: Callable[[np.ndarray], str] | None = None):
-        self._transcribe = transcribe  # None = the shared speech model (loaded lazily)
+    def __init__(self):
         self._busy = threading.Lock()
-
-    def _text(self, audio: np.ndarray) -> str:
-        if self._transcribe:
-            return self._transcribe(audio)
-        from services.voice.stt import stt
-        return stt.transcribe(audio, log=False)  # other people's speech never reaches the log
+        self.armed = threading.Event()
+        self._keyword = None
 
     def wait(
         self,
@@ -108,102 +74,106 @@ class WakeListener:
         friday_speech: Callable[[], list[str]] = list,
         interrupt: Callable[[], None] = lambda: None,
     ) -> Wake | None:
-        """
-        Block until someone says a wake phrase; returns what followed it. None once
-        cancelled() is True. Raises WakeTimeout after `timeout_seconds` without one.
-        paused() True = ignore the audio for now. friday_speech() = what FRIDAY is
-        saying right now ([] = quiet); interrupt() makes it stop.
-        """
+        from services.voice.keyword import Keyword, KeywordUnavailable
+
         if not self._busy.acquire(timeout=TAKEOVER_SECONDS):
-            raise FridayError("Already listening for 'Hey Friday'.", status_code=409)
+            raise FridayError("Already listening for Friday.", status_code=409)
         try:
-            with _open_microphone() as read_chunk:
-                return self._listen(read_chunk, cancelled, timeout_seconds, paused, friday_speech, interrupt)
+            if cancelled():
+                return None
+            if not options.load()["microphone"]:
+                raise FridayError("The microphone is off in Voice settings.", status_code=403)
+            if self._keyword is None:
+                try:
+                    self._keyword = Keyword()
+                except KeywordUnavailable as error:
+                    raise FridayError("Install a Friday wake model or use Ctrl+Alt+Space to talk.",
+                                      status_code=503) from error
+            deadline = time.monotonic() + timeout_seconds
+            while not cancelled():
+                if time.monotonic() >= deadline:
+                    raise WakeTimeout("Nobody said Friday.", status_code=408)
+                if paused():
+                    time.sleep(.05)
+                    continue
+                try:
+                    with _open_microphone() as read_chunk:
+                        woke = self._listen(read_chunk, cancelled, deadline, paused, friday_speech, interrupt)
+                except FridayError as error:
+                    if error.status_code == 409 and paused():
+                        continue
+                    raise
+                if woke is not None:
+                    return woke
+            return None
         finally:
+            self.armed.clear()
             self._busy.release()
 
-    def _listen(
-        self, read_chunk, cancelled, timeout_seconds, paused,
-        friday_speech=list, interrupt=lambda: None,
-    ) -> Wake | None:
-        deadline = time.monotonic() + timeout_seconds
-        chunks_per_second = SAMPLE_RATE / CHUNK_SAMPLES
-        recent_chunks = int(RECENT_SECONDS * chunks_per_second)
-        preroll_chunks = int(PREROLL_SECONDS * chunks_per_second)
-        max_chunks = int(MAX_UTTERANCE_SECONDS * chunks_per_second)
-        window_chunks = int(INTERRUPT_WINDOW_SECONDS * chunks_per_second)
-        check_chunks = int(INTERRUPT_CHECK_SECONDS * chunks_per_second)
-        command_wait = int(COMMAND_WAIT_SECONDS * chunks_per_second)
-        woke_at = None  # chunk count when a bare wake phrase was heard; the next utterance is the command
-        chunks: list[np.ndarray] = []
-        over_friday: list[np.ndarray] = []  # recent audio while FRIDAY is talking
-        speaking = interrupted = False
-        count = 0
+    def _listen(self, read_chunk, cancelled, deadline, paused, friday_speech, interrupt):
+        from services.voice.stt import stt
 
-        while not cancelled():
-            if time.monotonic() > deadline:
-                raise WakeTimeout("Nobody said 'Hey Friday'.", status_code=408)
+        history = deque(maxlen=15)
+        self._keyword.reset()
+        barge = BargeIn(lambda pcm: _speech_segments(pcm, minimum=160), fast_stop=stt.stop_word)
+        lag = getattr(read_chunk, "latency", 0.)
+        while not (cancelled() or paused()):
+            if time.monotonic() >= deadline:
+                raise WakeTimeout("Nobody said Friday.", status_code=408)
             chunk = read_chunk()
-            if paused():
-                chunks, over_friday, speaking = [], [], False
-                woke_at = None
+            if cancelled() or paused():
+                return None
+            if friday_speech():
+                _, hit, _ = barge.feed(chunk, end=time.monotonic() - lag)
+                history.clear()
+                if hit:
+                    self.armed.set()
+                    interrupt()
+                    return self._capture(read_chunk, (*barge.recent,), cancelled, paused, barge, interrupted=True)
                 continue
-
-            friday_is_saying = [] if interrupted else friday_speech()
-            if friday_is_saying:
-                over_friday = (over_friday + [chunk])[-window_chunks:]
-                chunks, speaking = [], False
-                count += 1
-                if count % check_chunks or not _speech_segments(np.concatenate(over_friday)):
-                    continue
-                heard = self._text(np.concatenate(over_friday))
-                if match_wake(heard, anywhere=True, friday_is_saying=friday_is_saying) is None:
-                    continue
-                logger.info("Wake phrase heard over FRIDAY — stopping it")
-                interrupt()
-                # Keep listening from here until the user finishes what they're saying
-                chunks, over_friday, speaking, interrupted = over_friday, [], True, True
-                continue
-            over_friday = []
-
-            chunks.append(chunk)
-            count += 1
-            if count % CHECKS_EVERY_CHUNKS:
-                continue
-
-            recent = np.concatenate(chunks[-recent_chunks:])
-            segments = _speech_segments(recent)
-            quiet_for = (len(recent) - segments[-1][1]) / SAMPLE_RATE if segments else RECENT_SECONDS
-            if not speaking:
-                if segments:
-                    speaking = True
-                else:
-                    chunks = chunks[-preroll_chunks:]
-                    if woke_at is not None and count - woke_at > command_wait:
-                        return self._woke("", interrupted)  # nothing followed: beep and ask for it
-                continue
-            if quiet_for < END_SILENCE_SECONDS and len(chunks) < max_chunks:
-                continue
-
-            utterance, chunks, speaking = np.concatenate(chunks), [], False
-            text = self._text(utterance)
-            if woke_at is not None:
-                return self._woke(text, interrupted)
-            command = match_wake(text, anywhere=interrupted)
-            if interrupted and command is None:
-                command = ""  # heard it a moment ago, but not in the full transcript: ask for the command
-            if command == "":
-                # "Hey Friday … open Notepad": people take a breath after the name. Keep the mic
-                # open so the command isn't lost while it closes and the beep plays.
-                woke_at = count
-            elif command is not None:
-                return self._woke(command, interrupted)
+            history.append(chunk)
+            prefs = options.load()
+            if self._keyword.predict(chunk, prefs["sensitivity"], prefs["cooldown"]):
+                self.armed.set()
+                return self._capture(read_chunk, (*history,), cancelled, paused, barge)
         return None
 
     @staticmethod
-    def _woke(command: str, interrupted: bool) -> Wake:
-        logger.info("Wake phrase heard — command captured (%s characters)", len(command))
-        return Wake(command, interrupted)
+    def _capture(read_chunk, initial, cancelled, paused, barge, *, interrupted=False):
+        from services.voice.stt import stt
+
+        stream = stt.stream()
+        stopped = lambda: cancelled() or paused()
+        lag = getattr(read_chunk, "latency", 0.)
+
+        def read():
+            chunk = read_chunk()
+            if interrupted:
+                chunk, _, _ = barge.feed(chunk, end=time.monotonic() - lag)
+            return chunk
+        try:
+            audio = recorder._capture(read, stream=stream, initial=initial, stopped=stopped, limit=MAX_UTTERANCE_SECONDS)
+            if stopped():
+                audio.fill(0)
+                return None
+            text, score = finish_command(audio, stream)
+        finally:
+            stream.cancel()
+        command = match_wake(text, phrases=[*config.wake_phrases(), "he friday", "friday"])
+        if command is None and interrupted:
+            command = text
+        if not interrupted and not command:
+            # A separate command can follow a bare wake without closing the stream first.
+            stream = stt.stream()
+            try:
+                audio = recorder._capture(read, stream=stream, stopped=stopped, limit=3.)
+                if stopped():
+                    audio.fill(0)
+                    return None
+                command, score = finish_command(audio, stream)
+            finally:
+                stream.cancel()
+        return Wake(command, interrupted, score)
 
 
 def record(mistake: bool, interrupted: bool = False, now: datetime | None = None) -> None:

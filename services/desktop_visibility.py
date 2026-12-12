@@ -5,6 +5,14 @@ import os
 QUNS_FULLSCREEN_GAME, QUNS_PRESENTATION_MODE = 3, 4
 
 
+def shell_state():
+    if os.name == 'nt':
+        state = ctypes.c_int()
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)) == 0:
+            return state.value
+    return None
+
+
 def suppressed():
     if os.name != 'nt':
         return False
@@ -15,9 +23,7 @@ def suppressed():
     import psutil
     from services.activity.categories import app_category
     try:
-        notification = ctypes.c_int()
-        if (ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(notification)) == 0
-                and notification.value in (QUNS_FULLSCREEN_GAME, QUNS_PRESENTATION_MODE)):
+        if shell_state() in (QUNS_FULLSCREEN_GAME, QUNS_PRESENTATION_MODE):
             return True
         hwnd = win32gui.GetForegroundWindow()
         if not hwnd or win32gui.IsIconic(hwnd):

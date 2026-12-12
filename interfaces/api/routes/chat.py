@@ -89,6 +89,8 @@ class ChatResponse(BaseModel):
     # Text/keys for the client to type into the app the user is using (see services/automation/keyboard.py)
     keyboard: list[dict] = []
     automation_job: str | None = None
+    computation: dict | None = None
+    odds: dict | None = None
 
 
 class HistoryItem(BaseModel):
@@ -105,9 +107,57 @@ async def chat(request: ChatRequest):
     Main chat endpoint.
     Send a message, get a response. Memory is handled automatically.
     """
+    from services.activity import reconstruct
+    from services.mind import milestones, routine, wagers
+    if record_reply := await milestones.command(request.message):
+        ok, message = record_reply
+        return ChatResponse(response=message, provider='local', model='milestones', tokens_used=0,
+                            private=True, allow_speech=False, action_success=ok)
+    if wager_reply := await wagers.command(request.message):
+        ok, message = wager_reply
+        return ChatResponse(response=message, provider='local', model='wagers', tokens_used=0,
+                            private=True, allow_speech=False, action_success=ok)
+    if routine_reply := await routine.local_command(request.message):
+        ok, message = routine_reply
+        return ChatResponse(response=message, provider='local', model='routine', tokens_used=0,
+                            private=True, allow_speech=False, action_success=ok)
+    if reconstruct.match(request.message) is not None:
+        return ChatResponse(response=reconstruct.LOCAL_ONLY, provider='local', model='activity_timeline', tokens_used=0,
+                            private=True, allow_speech=False, action_success=False)
+
+    from services import ocr_commands, scene_runtime, upgrade
+    from services.plugin_runtime import try_clipboard
+    from services.remote.context import remote_origin
+    from services.study.commands import try_command as try_study
+    from services.mind.emotion import observe_owner_interaction
+    from services.mind.tells import chat_confirmation
+    from services.mind import odds
+
+    if (reference := odds.match(request.message)) is not None:
+        estimate = await asyncio.to_thread(odds.run, reference)
+        return ChatResponse(response=estimate.text, provider='local', model='odds', tokens_used=0, private=True,
+                            allow_speech=False, action_success=estimate.ok, odds=estimate.card)
+
+    if labelled := await chat_confirmation(request.message):
+        return ChatResponse(response=labelled, provider='local', model='tells', tokens_used=0,
+                            private=True, allow_speech=False)
+    if await observe_owner_interaction(request.message):
+        return ChatResponse(response='', provider='local', model='emotional_residue', tokens_used=0,
+                            private=True, allow_speech=False)
+    is_remote = remote_request.get() or remote_origin.get()
+    if not is_remote and milestones.collecting():
+        await asyncio.to_thread(milestones.note_first, 'chat', 'chat')
+    for model, handler in (('screen_ocr', ocr_commands.try_command), ('work_order', upgrade.try_command),
+                           ('study', try_study), ('smart_clipboard', try_clipboard)):
+        if local := await handler(request.message, remote=is_remote):
+            if request.speak and local.speech != '':
+                _speak_in_background(local.speech or local.message, cache=False, local_only=True)
+            return ChatResponse(response=local.message, provider='local', model=model, tokens_used=0, private=True,
+                                allow_speech=local.speech != '', action_success=local.success, computation=local.computation)
     from services.mind import coaching_commands, care_safeguard
     coaching = await coaching_commands.try_command(request.message)
     if coaching is not None:
+        await scene_runtime.dismiss_protocol()
         if coaching.message != care_safeguard.RESPONSE:
             cognition_service.reply(coaching.message, safe_text=coaching_commands.PRIVATE_MEMORY)
         if request.speak and coaching.speech:
@@ -117,6 +167,7 @@ async def chat(request: ChatRequest):
                             awaiting_reply=coaching_commands.pending())
     from services.mind import graph_commands
     if graph_result := await graph_commands.try_command(request.message, remote=remote_request.get()):
+        await scene_runtime.dismiss_protocol()
         cancel_pending_confirmation()
         cognition_service.reply(graph_result.message, safe_text=graph_commands.PRIVATE_MEMORY)
         if request.speak and graph_result.speech != '':
@@ -125,10 +176,23 @@ async def chat(request: ChatRequest):
                             private=True, allow_speech=graph_result.speech != '', action_success=graph_result.success)
     from services.remote.context import conversation_only
     if conversation_only.get():
+        if computation_command(request.message):
+            from services.computation.commands import run
+            calculation = await asyncio.to_thread(run, request.message)
+            return ChatResponse(response=calculation.message, provider="local", model="computation_engine",
+                                tokens_used=0, action_success=calculation.success, private=True,
+                                computation=calculation.computation)
         from services.remote.conversation import answer
         result = await answer(request.message)
         return ChatResponse(response=result.content, provider=result.provider, model=result.model,
                             tokens_used=result.tokens_used, private=True, allow_speech=replies.speech_allowed(result))
+    if protocol := await scene_runtime.try_protocol(request.message):
+        cognition_service.reply(protocol.message, safe_text=protocol.memory_message)
+        if request.speak and protocol.speech:
+            _speak_in_background(protocol.speech, cache=False, local_only=True)
+        return ChatResponse(response=protocol.message, provider='local', model='protocols', tokens_used=0,
+                            private=True, action_success=protocol.success, allow_speech=protocol.speech != '',
+                            awaiting_reply=is_awaiting_confirmation())
     from services.mind import writers_room
     if review := await writers_room.handle(request.message, remote=remote_request.get()):
         return ChatResponse(response=review.message, provider="local", model="writers_room", tokens_used=0,
@@ -138,7 +202,7 @@ async def chat(request: ChatRequest):
     if presence_result is not None:
         cognition_service.reply(presence_result.message, safe_text=presence_result.memory_message)
         return ChatResponse(response=presence_result.message, provider='local', model='presence', tokens_used=0,
-                            private=True, action_success=presence_result.success)
+                            private=True, action_success=presence_result.success, awaiting_reply=is_awaiting_confirmation())
     from services.remote.companion_commands import try_command as companion_command
     companion = await companion_command(request.message)
     if companion is not None:
@@ -176,7 +240,6 @@ async def chat(request: ChatRequest):
         return ChatResponse(response=result.message, provider='local', model='semantic_search', tokens_used=0,
                             private=True, action_success=result.success)
     from services import activity_plugin
-    from services import scene_runtime
     scene_runtime.begin_turn()
     local_scene = await scene_runtime.try_command(request.message, remote=remote_request.get())
     if local_scene is not None:
@@ -312,6 +375,7 @@ async def chat(request: ChatRequest):
                             private=True, action_success=system_result.success)
     if system_result is not None:
         app_verification.mark_returned(system_result.message, remote=remote_request.get())
+        calculation = calculation or system_result.computation
         success, message = system_result.success, system_result.message
         if (success and not is_awaiting_confirmation()
                 and system_result.memory_message is None and not system_result.keyboard
@@ -328,7 +392,10 @@ async def chat(request: ChatRequest):
                 _memory.save_message("assistant", system_result.memory_message or message)
             except Exception as e:
                 logger.warning(f"Could not save system action to memory: {e}")
-        if system_result.speech:  # "read this" is read aloud even when typed
+        if calculation:
+            if request.speak and system_result.speech != "":
+                _speak_in_background(system_result.speech or message, cache=False, local_only=True)
+        elif system_result.speech:  # "read this" is read aloud even when typed
             _speak_in_background(system_result.speech)
         elif request.speak and system_result.speech is None:
             _speak_in_background(message, cache=system_result.memory_message is None and system_result.repeatable)
@@ -343,6 +410,7 @@ async def chat(request: ChatRequest):
             awaiting_reply=is_awaiting_confirmation() or conversation_context.awaiting_reply(remote=remote_request.get())
             or (not remote_request.get() and app_verification.awaiting()),
             keyboard=list(system_result.keyboard),
+            computation=system_result.computation,
         )
 
     if not (cognition_command or screen_question or search_context):

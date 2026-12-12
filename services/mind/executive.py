@@ -60,6 +60,10 @@ def execution_evidence(store):
 def clear_derived(conn):
     """Forget derived private context, invalidating active workers without resetting budgets."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'landmarks' in tables:
+        from services.mind.landmark_store import clear as clear_landmarks
+
+        clear_landmarks(conn)
     for table in ("executive_reviews", "executive_situations", "executive_decisions", "executive_outcomes", "owner_episodes", "inquiry_jobs", "temporal_situations", "temporal_proposals", "life_reactions", 'action_outcomes', 'memory_threads', 'consolidated_sources', 'dialogue_clarifications', 'screen_observations', 'screen_activity_days', 'cognitive_health', 'cognitive_health_history'):
         if table in tables:
             conn.execute(f"DELETE FROM {table}")

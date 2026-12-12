@@ -17,3 +17,4 @@ class ActionResult(NamedTuple):
     keyboard: tuple = ()
     # Said out loud even when typed ("read this"); by voice it's said instead of `message` ("" = say nothing)
     speech: str | None = None
+    computation: dict | None = None

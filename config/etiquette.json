@@ -1,0 +1,39 @@
+{
+  "_comments": {
+    "signals": "Seconds to wait after keys or other recent input, idle for a break, recognize a window switch after a burst, and treat one window as steady focus.",
+    "urgency": "Scores below low_below can wait. Critical candidates can use the matrix ceiling when interruption guards allow it.",
+    "score": "Receptiveness starts at base. Active input, steady focus, protective states, a low or tense mood, hurt, and recent speech subtract the listed weights. The learned rate is centered on the prior. Thresholds are the minimum scores for glow, peek, and expanded.",
+    "matrix": "Five rows per state from Bond tier 0 to 4. Columns are low, normal, critical. Entries are maximum levels from 0 (silent) to 3 (expanded). Existing interruption rules still apply.",
+    "queue": "Maximum pending proposals and seconds to wait before expiring. Queued text is kept in memory only.",
+    "learning": "Starting positive and negative counts for each local hour-of-week and level. Snoozing defers without changing acceptance counts.",
+    "cooldown": "Seconds for the starting, shortest, longest, and snooze gaps. Multiply the current gap after each recorded response.",
+    "display_seconds": "Lifetime in seconds for glow, peek, and expanded Island notices.",
+    "peek_characters": "Maximum characters in the brief Island peek.",
+    "feedback_grace_seconds": "Extra seconds for an explicit response to reach the local bridge after a notice closes.",
+    "status_interval_seconds": "How often to refresh the current score while the Island backend is running."
+  },
+  "signals": {"pause_seconds": 5, "idle_seconds": 18, "switch_seconds": 7, "steady_seconds": 120},
+  "urgency": {"low_below": 0.35, "critical_at": 0.9},
+  "score": {
+    "base": 0.92, "typing": 0.32, "focus": 0.27, "protected": 0.55,
+    "mood": 0.12, "hurt": 0.18, "recent_speech": 0.16, "hourly_speech": 0.14, "learned": 0.30,
+    "recent_speech_seconds": 420, "hourly_reference": 3, "thresholds": [0.18, 0.42, 0.66]
+  },
+  "matrix": {
+    "available": [[2, 2, 3], [2, 2, 3], [2, 3, 3], [2, 3, 3], [2, 3, 3]],
+    "focused": [[2, 2, 3], [2, 2, 3], [2, 2, 3], [2, 3, 3], [2, 3, 3]],
+    "typing": [[0, 1, 1], [0, 1, 1], [0, 1, 1], [0, 1, 1], [0, 1, 1]],
+    "protected": [[0, 0, 3], [0, 0, 3], [0, 0, 3], [0, 0, 3], [0, 0, 3]],
+    "sleep": [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]]
+  },
+  "queue": {"limit": 16, "ttl_seconds": 240},
+  "learning": {"accept_prior": 2, "reject_prior": 2},
+  "cooldown": {
+    "base_seconds": 25, "min_seconds": 8, "max_seconds": 900, "snooze_seconds": 300,
+    "accepted": 0.75, "ignored": 1.25, "dismissed": 1.8, "snoozed": 1
+  },
+  "display_seconds": [3, 14, 18],
+  "peek_characters": 160,
+  "feedback_grace_seconds": 2,
+  "status_interval_seconds": 2
+}

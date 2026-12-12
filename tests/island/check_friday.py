@@ -21,11 +21,14 @@ ROOT = Path(__file__).resolve().parents[2]
 class Runtime:
     def __init__(self):
         self.commands, self.actions, self.events = [], [], []
+        self.moment_feedback = []
+        self.moment_snoozed = asyncio.Event()
         self.last = 0
         self.listening = False
         self.release = asyncio.Event()
         self.automation = {'active': False, 'state': 'idle'}
         self.action_release = asyncio.Event()
+        self.desk_pet = None
 
     async def command(self, text, owner, target):
         self.commands.append(text)
@@ -40,6 +43,10 @@ class Runtime:
 
     async def action(self, action, value):
         self.actions.append(action)
+        if action == 'moment_feedback':
+            self.moment_feedback.append(value)
+            if value.endswith(':snoozed'):
+                self.moment_snoozed.set()
         if action == 'notification': await self.action_release.wait()
         if action == 'listen': self.listening = not self.listening
         if action == 'voice_stop': self.listening = False
@@ -52,21 +59,67 @@ class Runtime:
                             'speak_typed': False, 'body': False, 'owned': True, 'message': 'Ready'},
                 'system': {'mode': {'name': 'normal'}, 'screen_watch': {'state': 'off'}},
                 'automation': self.automation,
+                'desk_pet': self.desk_pet.view if self.desk_pet else None,
                 'events': [row for row in self.events if since is not None and row['id'] > since]}
 
     async def history(self): return {'items': []}
     def disconnect(self, owner): pass
     def pending(self): return False
-    def event(self, kind, text):
+    def event(self, kind, text, **metadata):
         self.last += 1
-        self.events.append({'id': self.last, 'kind': kind, 'text': text, 'title': 'FRIDAY', 'at': 1, 'buttons': []})
+        self.events.append({'id': self.last, 'kind': kind, 'text': text, 'title': 'FRIDAY', 'at': 1, 'buttons': [], **metadata})
 
 
-async def main():
+class PetFixture:
+    cursor_allowed = True
+
+    def __init__(self):
+        self.view = dict(id=1, pose='idle', display='on', cursor_follow=True, demo_gaze=False, expires_at=None)
+        self.tracked = asyncio.Event()
+        self.stopped = asyncio.Event()
+
+    async def stream_cursor(self, anchor, send):
+        assert anchor.radius == 240
+        try:
+            await send(dict(x=.5, y=-.5, at=0))
+            self.tracked.set()
+            await asyncio.Future()
+        finally:
+            self.stopped.set()
+
+    def pose(self, pose, display='on'):
+        self.view = dict(self.view, id=self.view['id'] + 1, pose=pose, display=display, cursor_follow=pose != 'nap')
+
+
+async def check_desk_pet(page, pet):
+    orb = page.locator('.character')
+    await expect(orb).to_have_attribute('data-pet-pose', 'idle')
+    await asyncio.wait_for(pet.tracked.wait(), 3)
+    await expect(orb).to_have_attribute('data-pet-gaze', 'true')
+    assert await orb.evaluate("orb => orb.style.getPropertyValue('--eye-x')") == '1.3px'
+    pet.pose('nap', 'dim')
+    await expect(orb).to_have_attribute('data-pet-pose', 'nap')
+    await asyncio.wait_for(pet.stopped.wait(), 3)
+    assert await orb.get_attribute('data-pet-gaze') is None
+    previous = None
+    for pose in ('perk', 'strain', 'droop', 'wake', 'tilt', 'perk'):
+        pet.pose(pose)
+        await expect(orb).to_have_attribute('data-pet-pose', pose)
+        if pose == 'perk':
+            current = await orb.get_attribute('data-pet-variant')
+            assert current is not None and current != previous
+            previous = current
+    await expect(page.locator('.surface')).to_have_attribute('data-mode', 'rest')
+    assert await page.evaluate('window.nativeActivation') is False
+
+
+async def main(*, etiquette_only=False, desk_pet_only=False):
     with tempfile.TemporaryDirectory() as directory, patch.object(cognition, 'path', Path(directory) / 'mind.db'):
         path = Path(directory) / 'config.json'
         config = load_config(path)
         runtime = Runtime()
+        if desk_pet_only:
+            runtime.desk_pet = PetFixture()
         next_class = {'subject': 'Fixture class', 'start': '10:30'}
         registry = Registry([CollegePlugin(lambda: dict(next_class), now=lambda: datetime(2026, 11, 4, 8, 0))])
         bridge = Bridge(path, registry=registry, runtime=runtime)
@@ -88,8 +141,9 @@ async def main():
               async invoke(cmd,args={}) {
                 if (cmd==='get_config'||cmd==='reload_config') return structuredClone(window.fixture);
                 if (cmd==='save_config') {window.fixture=structuredClone(args.next);window.fixture.revision++;return structuredClone(window.fixture);}
-                if (cmd==='runtime_status') return {mode:'rest',hotkey_errors:[],max_width:720,max_height:740,reduce_motion:true};
-                if (cmd==='set_mode') {window.nativeModes.push(args.mode);return;}
+                if (cmd==='runtime_status') return {mode:window.nativeModes.at(-1)||'rest',hotkey_errors:[],max_width:720,max_height:740,reduce_motion:REDUCED};
+                if (cmd==='desk_pet_origin') return {x:0,y:0,scale:1};
+                if (cmd==='set_mode') {window.nativeModes.push(args.mode);window.nativeActivation=args.activate;return;}
                 if (cmd==='set_regions') {window.regionWidths.push(args.width);return;}
                 if (cmd==='execution_target') return null;
                 if (cmd==='clear_execution_target') {window.targetClears++; return;}
@@ -108,7 +162,7 @@ async def main():
                 throw Error('Unexpected fixture native command '+cmd);
               }
             };
-            """.replace('SAMPLE', json.dumps(sample))
+            """.replace('SAMPLE', json.dumps(sample)).replace('REDUCED', json.dumps(not desk_pet_only))
             async with async_playwright() as playwright:
                 browser = await playwright.chromium.launch()
                 page = await browser.new_page(viewport={'width': 760, 'height': 800})
@@ -118,8 +172,51 @@ async def main():
                 await page.add_init_script(script)
                 await page.goto('http://127.0.0.1:1420')
                 await page.wait_for_function("document.querySelector('.surface')?.classList.contains('offline')===false")
+                if desk_pet_only:
+                    await check_desk_pet(page, runtime.desk_pet)
+                    assert not errors, errors
+                    await browser.close()
+                    print('PASS: desk pet poses stay passive, dim stops gaze, and variants do not repeat.')
+                    return
                 surface = page.locator('.surface')
                 reply = page.locator('.capsule-reply-text')
+                notice = page.locator('.etiquette-notice')
+
+                async def moment(level, text):
+                    proposal = runtime.last + 1
+                    deadline = await page.evaluate('Date.now() / 1000 + 15')
+                    runtime.event('moment', text, transient=True, proposal_id=proposal, level=level, expires_at=deadline)
+                    return proposal
+
+                glow = await moment(1, '')
+                await expect(page.locator('.character')).to_have_attribute('data-moment-glow', 'true')
+                await expect(surface).to_have_attribute('data-mode', 'rest')
+                await expect(notice).to_be_hidden()
+                await page.locator('.character').click()
+                await expect(page.locator('.character[data-moment-glow]')).to_have_count(0)
+                peek = await moment(2, 'A quiet fixture peek')
+                await expect(surface).to_have_attribute('data-mode', 'peek')
+                await expect(notice.locator('p')).to_have_text('A quiet fixture peek')
+                assert await page.evaluate('window.nativeActivation') is False
+                await notice.get_by_role('button', name='Dismiss').click()
+                await expect(surface).to_have_attribute('data-mode', 'rest')
+                expanded = await moment(3, 'A critical fixture notice')
+                await expect(surface).to_have_attribute('data-mode', 'expanded')
+                await expect(notice.locator('p')).to_have_text('A critical fixture notice')
+                assert await page.evaluate('window.nativeActivation') is False
+                await notice.get_by_role('button', name='Snooze').click()
+                await expect(surface).to_have_attribute('data-mode', 'rest')
+                await page.mouse.move(0, 700)
+                await page.wait_for_function('document.querySelector(".etiquette-notice").hidden')
+                await asyncio.wait_for(runtime.moment_snoozed.wait(), 3)
+                assert runtime.moment_feedback == [f'{glow}:shown', f'{glow}:accepted', f'{peek}:shown', f'{peek}:dismissed',
+                                                   f'{expanded}:shown', f'{expanded}:snoozed']
+                if etiquette_only:
+                    assert not errors, errors
+                    await browser.close()
+                    print('PASS: glow stays at rest, peek and expanded stay passive, and feedback reaches the bridge.')
+                    return
+
                 async def acknowledge():
                     await page.get_by_role('button', name='Acknowledge reply').click()
                     await page.mouse.move(0, 700)
@@ -395,4 +492,5 @@ async def main():
                 print('PASS: authenticated merged UI, real plugin aliases, command fallback, transcript, private cleanup, pending replies, voice state/stop, draft preservation and offline Start')
 
 
-if __name__ == '__main__': asyncio.run(main())
+if __name__ == '__main__':
+    asyncio.run(main(etiquette_only='--etiquette-only' in sys.argv, desk_pet_only='--desk-pet-only' in sys.argv))

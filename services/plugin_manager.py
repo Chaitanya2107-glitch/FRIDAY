@@ -15,6 +15,7 @@ import time
 from types import ModuleType
 from uuid import uuid4
 
+from core.alive_events import EventName
 from services.event_bus import event_bus
 from services.plugin_api import PluginAPI
 from services.plugin_manifest import Manifest, read_manifest
@@ -256,6 +257,10 @@ class PluginManager:
                 if not api.stop_event.is_set():
                     self.failed(api.plugin_id)
                 raise
+            if command and value['ok']:
+                from services.mind.milestones import note_first
+
+                note_first('feature', api.plugin_id)
             return value
         except Exception:
             return result(False, f'{api.plugin_id} could not complete that request. Check list plugins.', 'plugin_error')
@@ -284,7 +289,10 @@ class PluginManager:
                      + (f"; {r['error']}" if r['error'] else '') + ''.join(f'; WARNING: {w}' for w in r['warnings']) for r in rows]
             return result(True, '\n'.join(lines) or 'No plugins discovered.', data={'plugins': rows})
         if key == 'show recent events':
-            rows = self.bus.recent()
+            private = {EventName.OWNER_TELL, EventName.PUSH_FEEDBACK, EventName.PUSH_REWARDED, EventName.DREAM_COMPLETED}
+            private.update((EventName.ODDS_FORECAST, EventName.ODDS_OUTCOMES, EventName.LANDMARK_SAVED,
+                            EventName.BODY_DOUBLE_COMPLETED, 'world.snapshot', 'milestones.updated', 'milestones.earned'))
+            rows = [event for event in self.bus.recent() if event['topic'] not in private]
             return result(True, '\n'.join(f"{e['id']} {e['topic']} {e['payload']}" for e in rows) or 'No recent events.', data={'events': rows})
         if key == 'reload plugins':
             self.scan(force=True)

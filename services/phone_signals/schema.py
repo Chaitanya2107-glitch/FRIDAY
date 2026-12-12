@@ -8,6 +8,8 @@ from services.remote.security import Denied
 
 SIGNALS = {'app_usage', 'screen', 'battery', 'network', 'motion', 'places', 'audio_devices',
            'media', 'notifications', 'sleep', 'steps', 'interruption'}
+CONTEXT_SIGNALS = {'app_category', 'notification_counts', 'wifi_proximity', 'bluetooth_proximity'}
+SIGNALS |= CONTEXT_SIGNALS
 
 
 def string(value, limit=120):
@@ -54,19 +56,33 @@ def payload(kind, data):
         'media': ('package', 'title', 'artist'), 'notifications': ('package', 'time', 'category'),
         'sleep': ('date', 'minutes'), 'steps': ('date', 'count'),
         'interruption': ('dnd', 'ringer'),
+        'app_category': ('category', 'start', 'end'),
+        'notification_counts': ('counts',),
+        'wifi_proximity': ('near',), 'bluetooth_proximity': ('near',),
     }
     if kind not in required:
         raise Denied('phone_type')
     fields(data, required[kind], ('ssid_hash',) if kind == 'network' else
+           ('since',) if kind in {'wifi_proximity', 'bluetooth_proximity'} else
            ('notification_id', 'event', 'reason', 'importance') if kind == 'notifications' else ())
     for name in ('package', 'label', 'place', 'title', 'artist', 'category'):
-        if name in data and not (name == 'category' and kind == 'app_usage'):
+        if name in data and not (name == 'category' and kind in {'app_usage', 'app_category'}):
             string(data[name], 200 if name == 'package' else 120)
-    if kind == 'app_usage':
+    if kind in {'app_usage', 'app_category'}:
         integer(data['category'], -1, 8)
         number(data['start']); number(data['end'])
         if data['end'] < data['start'] or data['end'] - data['start'] > 86400:
             raise Denied('phone_interval')
+    elif kind == 'notification_counts':
+        counts = data['counts']
+        if not isinstance(counts, dict) or counts.keys() - {str(i) for i in range(-1, 9)}:
+            raise Denied('phone_schema')
+        for count in counts.values():
+            integer(count)
+    elif kind in {'wifi_proximity', 'bluetooth_proximity'}:
+        boolean(data['near'])
+        if 'since' in data:
+            number(data['since'])
     elif kind == 'screen':
         choice(data['state'], {'on', 'off', 'unlocked'}); integer(data['unlock_count'])
     elif kind == 'battery':
@@ -133,6 +149,8 @@ def events(args):
         choice(row['type'], SIGNALS)
         try:
             payload(row['type'], row['payload'])
+            if row['type'] in {'wifi_proximity', 'bluetooth_proximity'} and row['payload'].get('since', 0) > row['timestamp']:
+                raise Denied('phone_time')
         except (ValueError, TypeError, OverflowError):
             raise Denied('phone_schema') from None
     return args

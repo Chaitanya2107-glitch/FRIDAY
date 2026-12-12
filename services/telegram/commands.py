@@ -134,10 +134,14 @@ def _file(reference: str) -> Path:
 
 
 def run(parsed: dict) -> ActionResult:
+    from providers.policy import voice_local
+
     _pending_files.pop(_remote(), None)
     if parsed["action"] == "telegram_status":
         success, text = capabilities.status()
         return ActionResult(success, text, repeatable=False)
+    if parsed["action"] == "telegram_message" and voice_local.get():
+        return ActionResult(False, "Type the message in the command bar to send it through Telegram.", repeatable=False)
     if not capabilities.ready():
         return ActionResult(False, "My Telegram bot needs TELEGRAM_BOT_TOKEN and TELEGRAM_USER_ID configured.", repeatable=False)
     try:

@@ -43,6 +43,12 @@ class PresenceRules:
                 if not self.store.get(identity):
                     self.store.add(definition, self.actions.binding(definition), identity=identity, confirmed=False)
 
+    def _bindings(self, definition):
+        try:
+            return self.actions.binding(definition)
+        except (ValueError, OSError, TypeError):
+            return None
+
     def tick(self, now=None, presence=None):
         """No effects and no UI here; the async owner watcher must drain proposals."""
         with self.engine.lock:
@@ -70,13 +76,17 @@ class PresenceRules:
             for row in self.store.load()['rules']:
                 if not row.get('enabled', True):
                     continue
-                if can_offer(row, self.actions.risky(row['definition']), skill='presence_rule'):
+                definition = row['definition']
+                binding = self._bindings(definition)
+                if binding is None:
+                    continue
+                risky = self.actions.risky(definition)
+                if row['binding'] == binding and can_offer(row, risky, skill='presence_rule'):
                     slot = self._promotion_slot(row, now)
                     if row.get('promotion_attempt') != slot:
                         self.proposal = dict(rule=row['id'], slot=slot, definition=digest(row['definition']),
                                              binding=row['binding'], kind='promote', expires=now.timestamp() + 120)
                         return
-                definition = row['definition']
                 slot = matches(definition, now, presence, previous)
                 if not slot or row.get('last_slot') == slot or slot == self.initial_edge:
                     continue
@@ -84,11 +94,9 @@ class PresenceRules:
                 if starts and self.engine.active and self.engine.active['key'] == self.engine.catalog.get(starts['name'])['key']:
                     self.store.patch(row['id'], last_slot=slot)
                     continue
-                binding = self.actions.binding(definition)
                 if row.get('binding') != binding:
                     row = self.store.patch(row['id'], binding=binding, confirmed=None, level='ask', streak=0,
                                            promotion_offered=False, silence_offered=False)
-                risky = self.actions.risky(definition)
                 if risky and row['level'] != 'ask':
                     row = self.store.patch(row['id'], level='ask', streak=0)
                 self.proposal = dict(rule=row['id'], slot=slot, definition=digest(definition), binding=binding,
@@ -127,7 +135,7 @@ class PresenceRules:
             if not self._available() or self.engine.now() >= proposal['expires']:
                 return False
             row = self.store.get(proposal['rule'])
-            if not row or digest(row['definition']) != proposal['definition'] or self.actions.binding(row['definition']) != proposal['binding']:
+            if not row or digest(row['definition']) != proposal['definition'] or self._bindings(row['definition']) != proposal['binding']:
                 return False
             if proposal['kind'] != 'promote' and not self.still_matches(row, now):
                 return False
@@ -168,7 +176,7 @@ class PresenceRules:
             if proposal is None:
                 return False
             row = self.store.get(proposal['rule'])
-            if not row:
+            if not row or self._bindings(row['definition']) != proposal['binding']:
                 return False
             text = self.actions.preview(row['definition'])
             if proposal['kind'] == 'promote':
@@ -188,7 +196,7 @@ class PresenceRules:
             row = self.store.add(pending['definition'], pending['binding'])
             return result('Presence rule saved at Ask. Each matching occurrence asks before acting.', data={'rule': row['id']})
         row = self.store.get(pending['rule'])
-        if not row or digest(row['definition']) != pending['definition'] or self.actions.binding(row['definition']) != pending['binding']:
+        if not row or digest(row['definition']) != pending['definition'] or self._bindings(row['definition']) != pending['binding']:
             return result('That rule changed. Review it again before running.', ok=False, error='rule_changed')
         if choice != 'yes':
             updated = self.store.decline(row['id'])
@@ -212,9 +220,11 @@ class PresenceRules:
     def run(self, row, now, *, skip_scene=False, tokens=None, owner=None, receipt_id=None, accepted=True):
         if row.get('confirmed') != digest(row['definition']):
             return result('This rule has not been confirmed.', ok=False, error='rule_unconfirmed')
+        actions = row['definition']['actions']
+        if actions[0]['type'] == 'run_protocol':
+            return self.run_protocol(row, actions[0]['name'], accepted)
         owner, tokens = owner or 'presence:' + uuid4().hex, list(tokens or [])
         receipt_id = receipt_id or self.store.begin(row['id'], now.timestamp(), owner, accepted=accepted)['id']
-        actions = row['definition']['actions']
         try:
             for index, action in enumerate(actions):
                 if skip_scene and action['type'] == 'start_scene':
@@ -247,6 +257,30 @@ class PresenceRules:
                 self.engine.api.show_card('Presence rule stopped', 'The rule could not complete. Reversible changes can be undone.',
                                          actions=[dict(id='presence_undo', label='Undo', payload=dict(run=receipt['id']))], ttl_s=30)
             return result('Presence rule could not complete; reversible changes can be undone.', ok=False, error='rule_failed')
+
+    def run_protocol(self, row, name, accepted):
+        def guard():
+            current = self.store.get(row['id'])
+            return (current and current.get('enabled', True) and current.get('confirmed') == row['confirmed']
+                    and current['binding'] == row['binding'] and self._bindings(current['definition']) == row['binding']
+                    and self.still_matches(current, datetime.fromtimestamp(self.engine.now())))
+
+        def finished(receipt, status):
+            if status == 'completed':
+                if accepted and (current := self.store.get(row['id'])):
+                    self.store.patch(row['id'], streak=current['streak'] + 1)
+                    self._promotion(row['id'], datetime.fromtimestamp(self.engine.now()))
+                with origin_scope(True):
+                    self.engine.api.publish('presence.rule_ran', dict(rule=row['id'], run=receipt, at=self.engine.now()))
+            elif status == 'declined':
+                self.store.decline(row['id'])
+            elif self.store.get(row['id']):
+                self.store.patch(row['id'], streak=0)
+
+        try:
+            return self.engine.protocols.run(name, presence_rule=row['id'], guard=guard, finished=finished)
+        except (ValueError, OSError, TypeError):
+            return result('The presence protocol could not start. Review its current steps.', ok=False, error='protocol_unavailable')
 
     @staticmethod
     def _promotion_slot(row, now):

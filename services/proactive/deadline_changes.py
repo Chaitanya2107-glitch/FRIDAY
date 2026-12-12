@@ -16,9 +16,11 @@ from services.proactive import deadlines
 ACTIONS = {"move_deadline", "recall_deadline", "deadline_history", "link_deadline_reminder", "deadline_reminder_updates"}
 
 
-def complete(row):
+def complete(row, now):
     """Retain optional done status, with the same history/link removal as completion."""
-    row.update(done=True, revision=uuid.uuid4().hex)
+    row.update(done=True, completed_at=now.isoformat(), revision=uuid.uuid4().hex)
+    if 'due' in row:
+        row['completed_due'] = row['due']
     for field in ('history', 'linked_reminders', 'reminder_updates'):
         row.pop(field, None)
 
@@ -179,6 +181,8 @@ def run(parsed, *, remote=False):
                 message = wording.render({
                     "kind": "exam_soon", "subject": row["what"], "when": f"on {row['due']} (owner reported)",
                 }, now=now)
+            else:
+                message = wording.render({"kind": "heads_up", "fact": message}, now=now)
         return ActionResult(True, message, memory_message=f'Deadline "{row["what"]}": current due {row["due"]}.', repeatable=False)
     except (AutomationError, ValueError, OSError, sqlite3.Error) as error:
         logger.warning("Deadline change unavailable: %s", type(error).__name__)

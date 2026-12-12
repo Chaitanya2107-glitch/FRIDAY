@@ -12,6 +12,7 @@ from .security import Denied, b64, unb64
 from .transport_store import identifier
 
 MAX_FILE = 100 * 1024 * 1024
+MAX_PHOTO = 16 * 1024 * 1024
 CHUNK = 10000  # Remains inside P0's signed 16 KiB JSON envelope.
 BLOCKED = {'.exe', '.bat', '.cmd', '.ps1', '.psm1', '.psd1', '.msi', '.msp', '.scr', '.lnk', '.vbs', '.vbe',
            '.js', '.jse', '.mjs', '.cjs', '.jar', '.dll', '.com', '.cpl', '.hta', '.reg', '.wsf', '.wsh',
@@ -35,9 +36,13 @@ def filename(value):
 
 
 def begin_args(args):
-    fields(args, ('name', 'size', 'sha256'))
+    fields(args, ('name', 'size', 'sha256'), ('ocr',))
     filename(args['name'])
-    if type(args['size']) is not int or not 0 <= args['size'] <= MAX_FILE:
+    scan = args.get('ocr', False)
+    if type(scan) is not bool:
+        raise Denied('invalid_photo_option')
+    if (type(args['size']) is not int or not 0 <= args['size'] <= (MAX_PHOTO if scan else MAX_FILE)
+            or scan and args['size'] == 0):
         raise Denied('file_too_large')
     if not isinstance(args['sha256'], str) or not re.fullmatch('[a-f0-9]{64}', args['sha256']):
         raise Denied('invalid_digest')
@@ -83,13 +88,22 @@ class PhoneFiles:
         with store.db() as db:
             for row in db.execute('SELECT id FROM transfers WHERE expires_at<=?', (store.clock(),)).fetchall():
                 self.path(row['id']).unlink(missing_ok=True)
-            db.execute("DELETE FROM transfers WHERE expires_at<=? AND NOT (direction='upload' AND complete=1)", (store.clock(),))
+            db.execute("DELETE FROM transfers WHERE expires_at<=? AND NOT (direction IN ('upload','ocr') AND complete=1)", (store.clock(),))
 
-    def quarantine(self):
+    def quarantine(self, scan=False):
         from .phone_handoff import settings
         options = settings(self.service)
-        root = local_folder(options.get('quarantine', str(Path.home() / 'Documents' / 'FRIDAY-from-phone')))
-        if options.get('index_received_files') is not True:
+        path = Path(options.get('quarantine', str(Path.home() / 'Documents' / 'FRIDAY-from-phone'))).absolute()
+        if scan:
+            if str(path).startswith(('\\\\', '//')):
+                raise Denied('unsafe_quarantine')
+            if os.name == 'nt':
+                from ctypes import windll
+
+                if windll.kernel32.GetDriveTypeW(str(path.anchor)) not in {2, 3, 5, 6}:
+                    raise Denied('unsafe_quarantine')
+        root = local_folder(path / 'ocr' if scan else path)
+        if scan or options.get('index_received_files') is not True:
             (root / '.nosearch').touch(exist_ok=True)
         return root
 
@@ -102,19 +116,22 @@ class PhoneFiles:
 
     def row(self, db, device, identity, direction):
         identifier(identity)
-        row = db.execute('SELECT * FROM transfers WHERE id=? AND device=? AND direction=?',
-                         (identity, device, direction)).fetchone()
+        row = db.execute('SELECT * FROM transfers WHERE id=? AND device=?', (identity, device)).fetchone()
         if not row or row['expires_at'] <= self.store.clock():
+            raise Denied('transfer_expired')
+        if row['direction'] != direction and (direction, row['direction']) != ('upload', 'ocr'):
             raise Denied('transfer_expired')
         return dict(row)
 
     def begin(self, device, args):
         begin_args(args)
-        self.quarantine()  # Exclusion marker exists before any received file.
+        scan = args.get('ocr', False)
+        self.quarantine(scan)  # Exclusion marker exists before any received file.
+        direction = 'ocr' if scan else 'upload'
         with self.store.db() as db:
-            existing = db.execute("SELECT id,offset FROM transfers WHERE device=? AND direction='upload' "
+            existing = db.execute('SELECT id,offset FROM transfers WHERE device=? AND direction=? '
                                   'AND name=? AND size=? AND sha256=? AND expires_at>? ORDER BY rowid DESC LIMIT 1',
-                                  (device, args['name'], args['size'], args['sha256'], self.store.clock())).fetchone()
+                                  (device, direction, args['name'], args['size'], args['sha256'], self.store.clock())).fetchone()
             if existing:
                 return dict(existing)
             if db.execute('SELECT count(*) FROM transfers WHERE device=? AND complete=0 AND expires_at>?',
@@ -124,7 +141,7 @@ class PhoneFiles:
             with self.path(identity).open('xb'):
                 pass
             db.execute('INSERT INTO transfers VALUES (?,?,?,?,?,0,?,?,0)',
-                       (identity, device, args['name'], args['size'], args['sha256'], 'upload', self.store.clock() + 86400))
+                       (identity, device, args['name'], args['size'], args['sha256'], direction, self.store.clock() + 86400))
         return dict(id=identity, offset=0)
 
     def chunk(self, device, args):
@@ -150,7 +167,7 @@ class PhoneFiles:
     def finish(self, device, args):
         with self.store.db() as db:
             row = self.row(db, device, args['id'], 'upload')
-            destination = self.quarantine() / (row['id'] + '-' + filename(row['name']))
+            destination = self.quarantine(row['direction'] == 'ocr') / (row['id'] + '-' + filename(row['name']))
             if destination.is_symlink() or getattr(destination, 'is_junction', lambda: False)():
                 raise Denied('unsafe_quarantine')
             if row['complete']:
@@ -220,8 +237,8 @@ class PhoneFiles:
             rows = db.execute('SELECT * FROM transfers WHERE device=?', (device,)).fetchall()
             for row in rows:
                 self.path(row['id']).unlink(missing_ok=True)
-                if row['direction'] == 'upload' and row['complete']:
-                    path = self.quarantine() / (row['id'] + '-' + filename(row['name']))
+                if row['direction'] in {'upload', 'ocr'} and row['complete']:
+                    path = self.quarantine(row['direction'] == 'ocr') / (row['id'] + '-' + filename(row['name']))
                     if path.is_file() and not path.is_symlink():
                         with path.open('rb') as data:
                             same = hashlib.file_digest(data, 'sha256').hexdigest() == row['sha256']

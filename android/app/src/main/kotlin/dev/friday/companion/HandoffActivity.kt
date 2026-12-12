@@ -38,6 +38,11 @@ class HandoffActivity : ComponentActivity() {
                 else {
                     val data = remember(message.payload) { Json.parseToJsonElement(message.payload).jsonObject }
                     when (message.type) {
+                        "ocr_review" -> OcrReview(message, repository)
+                        "ocr_result" -> {
+                            Text(OcrReply.title(data), style = MaterialTheme.typography.titleLarge)
+                            Text(data["text"]?.jsonPrimitive?.content.orEmpty())
+                        }
                         "text" -> {
                             Text(data["text"]?.jsonPrimitive?.content.orEmpty())
                             Text("This note is displayed locally. It has not changed your clipboard.")

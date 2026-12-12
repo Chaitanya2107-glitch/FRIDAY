@@ -62,8 +62,10 @@ class FakeAPI:
     def provide(self, name, obj):
         self.services[name] = obj
 
-    def show_card(self, title, body, actions=(), ttl_s=30):
+    def show_card(self, title, body, actions=(), ttl_s=30, *, computation=None):
         card = dict(title=title, body=body, actions=list(actions), ttl_s=ttl_s)
+        if computation is not None:
+            card['computation'] = computation
         self.cards.append(card)
         self.events.append(dict(topic='ui.card', payload=card))
 

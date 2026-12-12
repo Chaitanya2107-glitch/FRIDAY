@@ -24,6 +24,8 @@ class PhoneStore:
         db.execute('CREATE TABLE IF NOT EXISTS phone_events (device TEXT NOT NULL, id TEXT NOT NULL, '
                    'timestamp REAL NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(device,id))')
         db.execute('CREATE INDEX IF NOT EXISTS phone_time ON phone_events(timestamp)')
+        db.execute('CREATE INDEX IF NOT EXISTS phone_device_signal ON phone_events(device,type,timestamp)')
+        db.execute('CREATE TABLE IF NOT EXISTS phone_context (device TEXT PRIMARY KEY, state TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS phones (device TEXT PRIMARY KEY, generation INTEGER NOT NULL DEFAULT 0, '
                    'heartbeat REAL, metadata TEXT)')
         try:
@@ -51,9 +53,9 @@ class PhoneStore:
             for row in rows:
                 if row['timestamp'] > now + 300 or row['timestamp'] < now - 31 * 86400:
                     raise Denied('phone_time')
-                if row['type'] == 'app_usage' and (row['payload']['end'] > now + 300 or row['payload']['start'] < now - 31 * 86400):
+                if row['type'] in {'app_usage', 'app_category'} and (row['payload']['end'] > now + 300 or row['payload']['start'] < now - 31 * 86400):
                     raise Denied('phone_time')
-                if row['type'] == 'app_usage' and abs(row['payload']['end'] - row['timestamp']) > 300:
+                if row['type'] in {'app_usage', 'app_category'} and abs(row['payload']['end'] - row['timestamp']) > 300:
                     raise Denied('phone_time')
                 observed = row['payload'].get('start', row['payload'].get('time', row['timestamp']))
                 if observed > now + 300 or observed < now - 31 * 86400:
@@ -91,6 +93,7 @@ class PhoneStore:
         with self.lock, self.connect() as db:
             generation = self.generation(db, device) + 1
             db.execute('DELETE FROM phone_events WHERE device=?', (device,))
+            db.execute('DELETE FROM phone_context WHERE device=?', (device,))
             db.execute('UPDATE phones SET generation=?,heartbeat=NULL,metadata=NULL WHERE device=?', (generation, device))
         # Only an opaque generation tombstone remains; old in-flight batches cannot resurrect data.
         return generation

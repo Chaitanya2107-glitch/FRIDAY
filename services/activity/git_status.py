@@ -69,7 +69,7 @@ def _git(folder: Path, *args: str) -> str:
         raise AutomationError("Git isn't installed (or isn't on PATH), so I can't check your projects.")
     try:
         result = subprocess.run(
-            [git, "-C", str(folder), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+            [git, "--no-optional-locks", "-C", str(folder), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=20, creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except (OSError, subprocess.TimeoutExpired) as e:

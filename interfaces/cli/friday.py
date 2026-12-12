@@ -65,17 +65,75 @@ def _read(stdin) -> str:
     return raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
 
 
+def _timeline(text: str) -> int | None:
+    from services.activity.reconstruct import cli, match
+    from services.mind import milestones, routine
+
+    if record_command := milestones.match(text):
+        return milestones.cli(record_command)
+    if routine.match(text) is not None:
+        return routine.cli(text)
+    return cli(text) if match(text) is not None else None
+
+
 def main(argv: list[str], stdin) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if argv == ['why'] or (len(argv) == 2 and argv[0] == 'why'):
+        from services.mind.moment_history import DEFAULT_DECISIONS, parse_limit, recent, render
+
+        try:
+            count = parse_limit(argv[1]) if len(argv) == 2 else DEFAULT_DECISIONS
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
+        print(render(recent(count)))
+        return 0
+    if argv[:1] == ['jokes']:
+        from services.mind.jokes import cli
+
+        return cli(argv[1:])
+    if argv[:1] == ['tells']:
+        from services.mind.tells import cli
+
+        return cli(argv[1:])
+    if argv[:1] == ['dreams']:
+        from services.mind.dream import cli
+
+        return cli(argv[1:])
+    if argv[:1] == ['landmarks']:
+        from services.mind.landmarks import cli
+
+        return cli(argv[1:])
+    if argv and argv[0].casefold() == 'odds':
+        from services.mind.odds import cli, match
+
+        return cli(match(' '.join(argv)) or '')
+    if argv in (['why-push'], ['push-stats'], ['push-off'], ['push-on']):
+        from services.mind.push import cli
+
+        return cli(argv[0])
+    if argv == ['etiquette', 'status']:
+        from services.mind.etiquette import status
+
+        print(status())
+        return 0
+    if argv in (['desk-pet', 'demo'], ['desk-pet', 'status']):
+        from services.friday_island_server import desk_pet
+
+        print(desk_pet.demo() if argv[-1] == 'demo' else desk_pet.status())
+        return 0
     question = " ".join(argv)
+    if (status := _timeline(question)) is not None:
+        return status
     piped = "" if stdin is None or stdin.isatty() else _read(stdin)
     if question or piped.strip():
         print(ask(build_message(question, piped)))
         return 0
     try:  # nothing given: a small back-and-forth
         while line := input("you> ").strip():
-            print(ask(line))
+            if _timeline(line) is None:
+                print(ask(line))
     except (EOFError, KeyboardInterrupt):
         print()
     return 0

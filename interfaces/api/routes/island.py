@@ -1,6 +1,6 @@
 """Private native-controller link; the webview uses the authenticated WebSocket."""
 import hmac
-from typing import Annotated
+from typing import Annotated, Literal
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 from services.friday_island_server.config import load_config
@@ -46,6 +46,18 @@ def exchange(body: Exchange, x_friday_island: str = Header(default='', max_lengt
         raise HTTPException(409, str(error)) from error
 
 
+class ComputationVerification(BaseModel):
+    status: Literal['verified', 'unverified', 'failed']
+    reason: str = Field(min_length=1, max_length=700)
+
+
+class ComputationCard(BaseModel):
+    verification: ComputationVerification
+    latex: str = Field(max_length=8000)
+    speech: str = Field(max_length=8000)
+    clarification: bool = False
+
+
 class DisplayEvent(BaseModel):
     model_config = ConfigDict(extra='forbid')
     kind: str = Field(pattern='^(response|question|reply_state)$')
@@ -53,6 +65,7 @@ class DisplayEvent(BaseModel):
     awaiting_reply: bool = False
     transient: bool = False
     private: bool = False
+    computation: ComputationCard | None = None
 
 
 @router.post('/island/event')
@@ -64,5 +77,6 @@ def display_event(body: DisplayEvent, x_friday_island: str = Header(default='', 
     if body.private:
         events.publish_private(body.text, body.transient)
     else:
-        events.publish(body.kind, body.text, awaiting_reply=body.awaiting_reply, transient=body.transient)
+        card = {'computation': body.computation.model_dump(exclude={'speech'})} if body.computation else {}
+        events.publish(body.kind, body.text, awaiting_reply=body.awaiting_reply, transient=body.transient, **card)
     return {'accepted': True}

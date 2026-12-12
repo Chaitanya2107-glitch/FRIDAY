@@ -14,7 +14,8 @@ from .security import Denied
 
 MAX_TTL = 86400
 DEFAULT_TTL = 900
-MESSAGE_TYPES = {'text', 'link', 'file', 'ring', 'approval', 'notice', 'notice_cancel', 'triage_policy', 'phone_mode'}
+MESSAGE_TYPES = {'text', 'link', 'file', 'ring', 'approval', 'notice', 'notice_cancel', 'triage_policy', 'phone_mode',
+                 'ocr_review', 'ocr_result'}
 QUEUABLE = {'start_focus', 'stop_focus', 'set_scene', 'add_note', 'ring_laptop', 'phone_handoff'}
 
 
@@ -68,15 +69,17 @@ class TransportStore:
             finally:
                 db.close()
 
-    def put(self, device, kind, payload, ttl=DEFAULT_TTL):
+    def put(self, device, kind, payload, ttl=DEFAULT_TTL, *, once=None):
         if kind not in MESSAGE_TYPES or type(ttl) not in (int, float) or not 0 < ttl <= MAX_TTL:
             raise Denied('invalid_message')
         raw = json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
         if len(raw.encode()) > 8192:
             raise Denied('message_too_large')
-        now, identity = self.clock(), uuid.uuid4().hex
+        now, identity = self.clock(), identifier(once) if once is not None else uuid.uuid4().hex
         with self.db() as db:
             self.purge(db)
+            if once is not None and db.execute('SELECT 1 FROM outbox WHERE id=? AND device=?', (identity, device)).fetchone():
+                return identity
             if db.execute('SELECT count(*) FROM outbox WHERE device=? AND delivered IS NULL', (device,)).fetchone()[0] >= 200:
                 raise Denied('outbox_full')
             db.execute('INSERT INTO outbox VALUES (?,?,?,?,?,?,NULL)', (identity, device, kind, raw, now, now + ttl))

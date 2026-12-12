@@ -252,6 +252,15 @@ class FridayTray:
         from interfaces.settings.launcher import launch
         _in_background(launch)
 
+    def mute_voice(self):
+        def switch():
+            try:
+                muted = self._api.toggle_voice_mute()
+                self.notify("Voice is muted." if muted else "Voice is on.", transient=True)
+            except self._api.BackendError as error:
+                self.notify(str(error))
+        _in_background(switch)
+
     def open_control_center(self):
         from interfaces.control_center.launcher import launch
         _in_background(launch)
@@ -318,9 +327,12 @@ class FridayTray:
     def _show_voice(self, result: dict, transient: bool = False) -> None:
         if listener := getattr(self, 'voice_state', None):
             listener(bool(result.get('awaiting_reply')))
+        if result.get('model') == 'emotional_residue' and not result['response']:
+            return
         self.notify(f"You: {result['transcription']}\nFRIDAY: {result['response']}",
                     transient=transient or is_quick_command(result.get("action") == "system", result["response"]),
-                    private=result.get("private", False))
+                    private=result.get("private", False),
+                    **({"computation": result["computation"]} if result.get("computation") else {}))
         if result.get("keyboard"):
             self._type(result["keyboard"])
 
@@ -352,10 +364,16 @@ class FridayTray:
             if result.get("conversation") == "start":
                 self.start_conversation()  # "let's talk": the conversation loop takes over the mic
                 return
-            if not result.get("awaiting_reply") or self._stop_requested:
+            if self._stop_requested:
                 return
-            # Listen for the answer once FRIDAY is done asking.
-            result = self._api.voice(after_speech=True)
+            if result.get("awaiting_reply"):
+                result = self._api.voice(after_speech=True)
+            elif result.get("follow_up"):
+                result = self._api.voice_follow_up(result["follow_up"])
+                if result is None:
+                    return
+            else:
+                return
 
     # ── Conversation mode ─────────────────────────────────────────────────────
 
@@ -661,7 +679,7 @@ class FridayTray:
         self.icon.title = _one_line(f"{title} | {self.mode_text()}" if self.online else title, 127)
         self.icon.update_menu()
 
-    def notify(self, text: str, transient: bool = False, *, private: bool = False) -> None:
+    def notify(self, text: str, transient: bool = False, *, private: bool = False, computation=None) -> None:
         """transient: a quick command's confirmation ("Opening Chrome.") — it disappears by itself."""
         if len(text) > NOTIFY_LIMIT:
             text = text[:NOTIFY_LIMIT - 1] + "…"

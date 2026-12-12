@@ -76,6 +76,7 @@ def snapshot(now: float | None = None) -> dict:
     """speaking / listening / thinking right now (the heavy imports are late: the body only asks a few times a second)."""
     from services.voice.recorder import recorder
     from services.voice.tts import tts
+    from services.voice.wake import wake_listener
 
     now = time.time() if now is None else now
     with _lock:
@@ -83,7 +84,8 @@ def snapshot(now: float | None = None) -> dict:
             if now - since > CLAUDE_STALE_SECONDS:
                 del _claude_working[session]
         thinking_now = _ai_calls > 0 or bool(_claude_working)
-    return {"speaking": tts.is_speaking, "listening": recorder.is_recording, "thinking": thinking_now,
+    return {"speaking": tts.is_speaking, "listening": recorder.is_recording or wake_listener.armed.is_set(),
+            "thinking": thinking_now,
             "study_gaming": _study_gaming()}
 
 

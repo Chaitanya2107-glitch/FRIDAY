@@ -16,7 +16,7 @@ PATTERNS = {
     "add_goal": r"add goal(?: (?P<priority>low|normal|high))?\s*:\s*(?P<title>.+)",
     "goal_state": r"(?P<state>pause|resume|complete|cancel) goal (?P<reference>.+)",
     "priority": r"set goal (?P<reference>.+?) priority (?P<priority>low|normal|high)",
-    "start_task": r"start task(?: for goal (?P<goal>.+?))?\s*:\s*(?P<title>.+)",
+    "start_task": r"start task(?: for (?P<minutes>[0-9]{1,4}) minutes?)?(?: for goal (?P<goal>.+?))?\s*:\s*(?P<title>.+)",
     "plan": r"plan task (?P<reference>.+?)\s*:\s*(?P<steps>.+)",
     "step": r"finish task step (?P<reference>.+?)\s*:\s*(?P<evidence>.+)",
     "task_state": r"(?P<state>pause|resume|cancel|block|complete) (?:task (?P<reference>[^:]+?)|(?P<alias>(?:my |the )?(?:current|this|that) task))(?:\s*:\s*(?P<note>.+))?",
@@ -72,6 +72,9 @@ def run(parsed, *, remote=False):
             workspace.goal_state(ident, priority=parsed["priority"].lower())
             text = f"Updated priority for \"{selected['title']}\"."
         elif action == "start_task":
+            minutes = int(parsed["minutes"]) if parsed.get("minutes") is not None else None
+            if minutes is not None and not 0 < minutes <= 1440:
+                raise ValueError("Give a task estimate between 1 and 1440 minutes.")
             goal = workspace.resolve("goal", parsed["goal"], scope=scope) if parsed.get("goal") else None
             ident = workspace.start_task(parsed["title"], goal["id"] if goal else None)
             if goal:
@@ -92,6 +95,10 @@ def run(parsed, *, remote=False):
                 text = wording.render({"kind": "task_done", "name": selected["title"], "owner_report": True})
         if ident is not None:
             workspace.focus(kind, ident, scope=scope)
+        if action == "start_task" and minutes is not None and not remote:
+            from services.mind.body_double import offer_for_task
+
+            offer_for_task(minutes)
         return ActionResult(True, redact(text), repeatable=False)
     except ValueError as error:
         return ActionResult(False, str(error), repeatable=False)

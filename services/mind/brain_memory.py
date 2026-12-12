@@ -37,19 +37,24 @@ class BrainMemory:
             self.schema(db)
             yield db
 
-    def remember(self, text, *, question='', channel='chat', source=None, now=None, inquiry_id=None):
+    def remember(self, text, *, question='', channel='chat', source=None, now=None, inquiry_id=None, admit=None):
         if not config.COGNITION_ENABLED or not text.strip():
             return None
         source = source or uuid.uuid4().hex
         now = now or datetime.now()
         with self._db() as db:
+            if admit is not None:
+                if not db.in_transaction:
+                    db.execute('BEGIN IMMEDIATE')
+                if not admit(db):
+                    return None
             inserted = db.execute('INSERT OR IGNORE INTO owner_episodes(source_key,channel,question,text,noted,inquiry_id) VALUES(?,?,?,?,?,?)',
                        (source, channel, redact(question[:1000]), redact(text[:4000]), now.isoformat(),
                         inquiry_id if type(inquiry_id) is int and inquiry_id > 0 else None))
             changed = inserted.rowcount > 0
             ident = db.execute('SELECT id FROM owner_episodes WHERE source_key=?', (source,)).fetchone()[0]
             db.execute('DELETE FROM owner_episodes WHERE id IN (SELECT id FROM owner_episodes ORDER BY id DESC LIMIT -1 OFFSET 500)')
-        if changed:
+        if changed and channel != 'landmark':
             self.store.record('owner_episode', channel, 'Owner report retained with its original date and question.', public=False)
         return ident
 
@@ -64,7 +69,8 @@ class BrainMemory:
         if not config.COGNITION_ENABLED:
             return {}
         with self._db() as db:
-            rows = db.execute('SELECT * FROM owner_episodes ORDER BY id DESC LIMIT ?', (min(50, max(1, limit)),)).fetchall()
+            rows = db.execute("SELECT * FROM owner_episodes WHERE channel!='landmark' ORDER BY id DESC LIMIT ?",
+                              (min(50, max(1, limit)),)).fetchall()
             from services.mind.dialogue import Dialogue
             hidden = Dialogue.hidden_sources(db)
             result = {}

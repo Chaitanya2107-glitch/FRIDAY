@@ -5,6 +5,7 @@ from .actions import install
 from .commands import Commands, PATTERNS
 from .desktop import Desktop
 from .engine import Scenes
+from .protocols import EXPLICIT
 from .registry import Registry
 
 _scenes = None
@@ -23,7 +24,10 @@ def register(api, *, desktop=None, now=None):
     api.provide('scene_actions', registry)
     api.on_command(list(PATTERNS.values()),
                    lambda match: scenes.handle_command(match.string), help='Preview, start and restore local scenes.',
-                   examples=['study mode', 'preview study mode', 'end scene', 'list scenes'])
+                   examples=['study mode', 'preview study mode', 'end scene', 'list scenes', 'body double on', 'body double off'])
+    api.on_command(EXPLICIT, lambda match: scenes.handle_command(match.string),
+                   help='Preview, save and run ordered local protocols.',
+                   examples=['list protocols', 'run protocol night owl'])
     api.on_command(r'(?!)', lambda match: scenes.handle_command(match.string), help='Exact live scene aliases and pending answers.')
     scenes.alias_command = api.commands[-1]
     scenes.sync_commands()

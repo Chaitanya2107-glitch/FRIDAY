@@ -10,11 +10,12 @@ from uuid import uuid4
 
 from .nudges import Nudges
 from .store import Store, bounds
+from .timeline import Timeline, load_settings
 
 
 class Clock:
     def now(self) -> datetime:
-        return datetime.now().astimezone()
+        return datetime.now()
 
     def monotonic(self) -> float:
         return time.monotonic()
@@ -26,6 +27,11 @@ class Activity:
         self.clock = clock or Clock()
         self.lock = threading.RLock()
         self.store = Store(api.data_dir / 'activity.sqlite3')
+        try:
+            self.timeline = Timeline(api, policy, self.store, load_settings())
+        except (OSError, ValueError, TypeError) as error:
+            api.log.warning('Detailed activity settings unavailable (%s)', type(error).__name__)
+            self.timeline = None
         self.nudges = Nudges(policy)
         self.session = None
         self.rowid = None
@@ -59,6 +65,14 @@ class Activity:
         return bool(self.policy.values.get('paused') or (self.policy.values.get('pause_in_private_scene')
                     and 'private' in self.scenes.values()))
 
+    def timeline_enabled(self) -> bool:
+        return (self.timeline is not None and self.policy.values.get('timeline_enabled') is True
+                and not self.paused() and 'private' not in self.scenes.values())
+
+    def _pause_timeline(self):
+        if self.timeline is not None:
+            self.timeline.stop()
+
     def _finish(self, end):
         if self.session:
             self.session['end'] = max(self.session['start'], end)
@@ -71,7 +85,10 @@ class Activity:
             if self.closed or self.api.stop_event.is_set():
                 return
             self.policy.reload()
-            now, mono = self.clock.now().timestamp(), self.clock.monotonic()
+            local_now = self.clock.now()
+            now, mono = local_now.timestamp(), self.clock.monotonic()
+            if self.timeline is not None:
+                self.timeline.maintain(local_now)
             if mono >= self.next_purge:
                 cutoff = now - self.policy.number('retention_days', 1) * 86400
                 self.store.purge(cutoff)
@@ -82,21 +99,36 @@ class Activity:
                 self.next_purge = mono + 3600
             if self.paused():
                 self._finish(now)
+                self._pause_timeline()
                 self.sample = None
                 self.nudges.reset()
                 self.last_wall, self.last_mono = now, mono
                 return
             wall_delta, mono_delta = now - self.last_wall, mono - self.last_mono
-            if mono_delta > max(10, self.policy.number('poll_seconds') * 3) or abs(wall_delta - mono_delta) > 5:
+            clock_changed = abs(wall_delta - mono_delta) > 5
+            if mono_delta > max(10, self.policy.number('poll_seconds') * 3) or clock_changed:
                 self._finish(self.last_wall)
+                if self.timeline is not None and (clock_changed or now < self.last_wall):
+                    self.timeline.boundary()
+                    if now < self.last_wall:
+                        self.store.trim_timeline_since(now)
                 self.nudges.reset()  # Sleep/suspend gaps are unknown, not active time.
                 self.sample = None
                 if now < self.last_wall:
                     self.store.trim_since(now)  # Do not retain overlapping intervals after a backward clock change.
-                if abs(wall_delta - mono_delta) > 5:
+                if clock_changed:
                     self.started = now
-            sample = self.provider.sample()
+            detailed = self.timeline_enabled()
+            if detailed:
+                screen = self.timeline.screen()
+                sample, details = (self.provider.sample_with_details(self.timeline.details) if screen not in {'locked', 'off'}
+                                   else (self.provider.sample(), None))
+            else:
+                self._pause_timeline()
+                sample = self.provider.sample()
             idle = sample.idle_seconds >= self.policy.number('idle_seconds') or (sample.process is None and not sample.private)
+            if detailed:
+                self.timeline.sample(sample, details, idle, screen, now)
             if idle:
                 cutoff = max(self.started, now - sample.idle_seconds) if sample.idle_seconds >= self.policy.number('idle_seconds') else now
                 self._finish(cutoff)
@@ -224,6 +256,8 @@ class Activity:
                     changed = True
                 if changed:
                     self.generation += 1
+                    if 'private' in self.scenes.values():
+                        self._pause_timeline()
                     if self.paused():
                         self._finish(self.clock.now().timestamp())
                         self.sample = None
@@ -243,6 +277,8 @@ class Activity:
             else:
                 self.scenes.pop(owner, None)
                 self.nudges.clear(owner)
+            if 'private' in self.scenes.values():
+                self._pause_timeline()
             if self.paused():
                 self._finish(self.clock.now().timestamp())
                 self.sample = None
@@ -250,15 +286,30 @@ class Activity:
                 self.nudges.reset()
             self._runtime()
 
-    def pause(self, value):
+    def pause(self, value, **privacy_settings):
         with self.lock:
             self.generation += 1
             self._finish(self.clock.now().timestamp())
-            self.policy.update('paused', value)
+            self._pause_timeline()
+            self.policy.update('paused', value, **privacy_settings)
             self.sample = None
             self.idle = True
             self.started = self.clock.now().timestamp()
             self.nudges.reset()
+
+    def wipe_range(self, start: float, end: float, now: float) -> int:
+        with self.lock:
+            self._finish(self.last_wall)
+            if self.timeline is not None:
+                self.timeline.boundary()
+            count = self.store.wipe_range(start, end)
+            self.sample = None
+            self.idle = True
+            self.started = now
+            self.nudges.reset()
+            self.generation += 1
+            self.api.manager.bus.forget(self.api.plugin_id, between=(start, end))
+            return count
 
     def handles(self, text):
         return self.commands is not None and self.commands.matches(text)
@@ -270,6 +321,7 @@ class Activity:
         with self.lock:
             if not self.closed:
                 self._finish(self.last_wall)
+                self._pause_timeline()
                 self.store.close()
                 self.sample = None
                 self.idle = True

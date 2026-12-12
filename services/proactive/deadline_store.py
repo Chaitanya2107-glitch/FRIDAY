@@ -49,6 +49,11 @@ def read(path):
         for row in rows:
             if datetime.fromisoformat(row["due"]).tzinfo is not None:
                 raise ValueError("Deadline must use local time")
+            for field in ("created", "completed_at", "completed_due"):
+                if field in row:
+                    parsed = datetime.fromisoformat(row[field])
+                    if field == "completed_due" and parsed.tzinfo is not None:
+                        raise ValueError("Recorded completion deadline must use local time")
             for field in ("id", "revision"):
                 if field in row and (not isinstance(row[field], str) or not row[field]):
                     raise ValueError("Invalid deadline identity")

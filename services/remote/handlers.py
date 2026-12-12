@@ -186,6 +186,9 @@ async def ask_friday(service, device, args):
     token = conversation_only.set(True)
     try:
         reply = await chat(ChatRequest(message=args['text']))
-        return dict(text=reply.response, allow_speech=reply.allow_speech)
+        result = dict(text=reply.response, allow_speech=reply.allow_speech)
+        if reply.computation:
+            result["computation"] = reply.computation
+        return result
     finally:
         conversation_only.reset(token)

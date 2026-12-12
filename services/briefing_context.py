@@ -12,8 +12,19 @@ class Monitor(ctypes.Structure):
     _fields_ = [('cbSize', W.DWORD), ('screen', W.RECT), ('work', W.RECT), ('flags', W.DWORD)]
 
 
-def desktop():
+def input_idle_seconds(user=None, kernel=None):
+    if os.name != 'nt':
+        return None
+    user = user if user is not None else ctypes.windll.user32
+    kernel = kernel if kernel is not None else ctypes.windll.kernel32
+    info = LastInput(ctypes.sizeof(LastInput), 0)
+    return ((kernel.GetTickCount() - info.dwTime) & 0xffffffff) / 1000 if user.GetLastInputInfo(ctypes.byref(info)) else None
+
+
+def desktop(*, include_idle=False):
     unknown = dict(active=False, fullscreen=None)
+    if include_idle:
+        unknown['idle_seconds'] = None
     if os.name != 'nt':
         return unknown
     try:
@@ -29,17 +40,18 @@ def desktop():
         for name, (args, result) in signatures.items():
             fn = getattr(user, name)
             fn.argtypes, fn.restype = args, result
-        info = LastInput(ctypes.sizeof(LastInput), 0)
-        active = bool(user.GetLastInputInfo(ctypes.byref(info)) and
-                      ((kernel.GetTickCount() - info.dwTime) & 0xffffffff) / 1000 <= 30)
+        idle = input_idle_seconds(user, kernel)
+        state = dict(active=idle is not None and idle <= 30, fullscreen=None)
+        if include_idle:
+            state['idle_seconds'] = idle
         hwnd = user.GetForegroundWindow()
         if not hwnd:
-            return dict(active=active, fullscreen=None)
+            return state
         name = ctypes.create_unicode_buffer(128)
         user.GetClassNameW(hwnd, name, 128)
         if hwnd in {user.GetShellWindow(), user.GetDesktopWindow()} or name.value in {
                 'Progman', 'WorkerW', 'Shell_TrayWnd', 'Shell_SecondaryTrayWnd'} or user.IsIconic(hwnd):
-            return dict(active=active, fullscreen=False)
+            return dict(state, fullscreen=False)
         user.SetThreadDpiAwarenessContext.argtypes, user.SetThreadDpiAwarenessContext.restype = [W.HANDLE], W.HANDLE
         previous = user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
         try:
@@ -47,10 +59,10 @@ def desktop():
             monitor.cbSize = ctypes.sizeof(Monitor)
             if not user.GetWindowRect(hwnd, ctypes.byref(rect)) or not user.GetMonitorInfoW(
                     user.MonitorFromWindow(hwnd, 2), ctypes.byref(monitor)):
-                return dict(active=active, fullscreen=None)
+                return state
             screen = monitor.screen
             fullscreen = rect.left <= screen.left and rect.top <= screen.top and rect.right >= screen.right and rect.bottom >= screen.bottom
-            return dict(active=active, fullscreen=fullscreen)
+            return dict(state, fullscreen=fullscreen)
         finally:
             if previous:
                 user.SetThreadDpiAwarenessContext(previous)

@@ -142,9 +142,12 @@ class Focus:
             segments = self._segments(state, now)
             seconds = sum(end-start for start, end in segments)
             finished = datetime.fromtimestamp(now, self.clock.now().tzinfo).date().isoformat()
-            data['history'].append(dict(session_id=state['session_id'], date=finished,
+            row = dict(session_id=state['session_id'], date=finished,
                 minutes=min(seconds, state['duration_s'])/60, planned_minutes=state['duration_s']/60, completed=completed,
-                label=state['label'], segments=segments))
+                label=state['label'], segments=segments)
+            if state.get('remote_origin'):
+                row['remote_origin'] = True
+            data['history'].append(row)
 
     def start(self, minutes=None, label='Focus', owner='', *, pomodoro=False):
         try:

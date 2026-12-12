@@ -28,6 +28,14 @@ class Client:
             return self._request('GET', path)
         return self._request('PUT', path, json={'time': time})
 
+    def voice(self, values=None):
+        path = '/customization/voice'
+        return self._request('GET', path) if values is None else self._request('PUT', path, json=values)
+
+    def voice_enrollment(self, delete=False):
+        return backend._request('DELETE' if delete else 'POST', '/api/v1/customization/voice/enrollment',
+                                timeout=72, trust_env=False)
+
     def save(self, section, original, name, value, revision):
         return self._request('PUT', '/customization/' + section,
             json={'original': original, 'name': name, 'value': value, 'revision': revision})

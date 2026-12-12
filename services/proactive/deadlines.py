@@ -157,7 +157,8 @@ def add(what: str, due: datetime, now: datetime) -> str:
     # stages already inside their window when added: no instant alert, the confirmation says it
     alerted = [name for name, before in STAGES if due - before <= now]
     with edit():
-        _save(load() + [{"what": what, "due": due.isoformat(timespec="minutes"), "alerted": alerted}])
+        _save(load() + [{"what": what, "due": due.isoformat(timespec="minutes"), "alerted": alerted,
+                         "created": now.isoformat()}])
     return f"Deadline added: {what} — due {when(due, now)} ({_left(due, now)})."
 
 
@@ -268,7 +269,7 @@ def _run_mutation(parsed, now):
     removed = deadlines.pop(index)
     if action == 'finish_deadline':
         from services.proactive.deadline_changes import complete
-        complete(removed)
+        complete(removed, now)
         deadlines.append(removed)
     _save(deadlines)
     return f"Nice — {removed['what']} is off the list." if action == "finish_deadline" else f"Removed: {removed['what']}"

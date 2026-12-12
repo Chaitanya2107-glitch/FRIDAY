@@ -1,8 +1,10 @@
 """python -m services.computation 'calculate 1/3 + 1/6' [--json] | --demo"""
 
 import argparse
+import sys
 
-from services.computation.engine import calculate, encode
+from services.computation.engine import encode
+from services.science import compute
 
 DEMO = (
     "calculate (1/3 + 1/6)^2",
@@ -31,11 +33,12 @@ def main() -> int:
     queries = DEMO if args.demo else (" ".join(args.command) or "engine help",)
     success = True
     for query in queries:
-        result = calculate(query)
+        result = compute(query)
         success = success and result.success
         print(encode(result) if args.json else f"> {query}\n{result.render()}\n")
     return 0 if success else 1
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     raise SystemExit(main())

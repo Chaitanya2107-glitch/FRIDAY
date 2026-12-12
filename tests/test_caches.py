@@ -176,57 +176,62 @@ def test_broken_cache_never_breaks_commands(ai, monkeypatch, tmp_path):
 
 # ── Speech cache ──────────────────────────────────────────────────────────────
 
-class FakeCommunicate:
-    requests = []
-
-    def __init__(self, text, voice, connect_timeout):
-        FakeCommunicate.requests.append((text, voice))
-
-    async def stream(self):
-        yield {"type": "audio", "data": b"mp3-audio"}
-
-
 @pytest.fixture
 def new_speaker(monkeypatch):
-    """Makes a fresh TextToSpeech, like a restart of FRIDAY. Nothing really plays."""
-    FakeCommunicate.requests = []
-    monkeypatch.setattr("edge_tts.Communicate", FakeCommunicate)
-    played = []
+    import numpy as np
+    from services.voice import options
+
+    heard, played = [], []
+    monkeypatch.setattr(options, "can_speak", lambda **_: True)
 
     def make():
         speaker = tts_module.TextToSpeech()
-        speaker._play = lambda chunks, generation: played.append(b"".join(chunks))
+        speaker._voice_name = config.PIPER_VOICE
+
+        def synthesize(text, _):
+            heard.append((text, speaker._voice_name))
+            yield SimpleNamespace(audio_float_array=np.full(200, .125, dtype=np.float32), sample_rate=16000)
+
+        voice = SimpleNamespace(config=SimpleNamespace(length_scale=1., noise_scale=.667, noise_w_scale=.8),
+                                synthesize=synthesize)
+        speaker._get_piper = lambda: voice
+
+        def play(text, generation, cache, tone, urgent):
+            played.extend(samples.tobytes() for samples, _ in speaker._chunks(text, cache, tone))
+
+        speaker._speak_piper = play
         return speaker
 
-    return SimpleNamespace(make=make, played=played)
+    return SimpleNamespace(make=make, heard=heard, played=played)
 
 
 def test_confirmations_stay_instant_after_a_restart(new_speaker):
     asyncio.run(new_speaker.make().speak("Volume set to 40%.", cache=True))
     asyncio.run(new_speaker.make().speak("Volume set to 40%.", cache=True))
-    assert [text for text, _ in FakeCommunicate.requests] == ["Volume set to 40%."]
-    assert new_speaker.played == [b"mp3-audio", b"mp3-audio"]
+    assert [text for text, _ in new_speaker.heard] == ["Volume set to 40%."]
+    assert new_speaker.played[0] == new_speaker.played[1]
 
 
 def test_private_replies_are_not_saved(new_speaker):
     asyncio.run(new_speaker.make().speak("Clipboard: hunter2"))
-    assert not list(tts_module.CACHE_DIR.glob("*.mp3"))
+    assert not list(tts_module.CACHE_DIR.glob("*.wav"))
     asyncio.run(new_speaker.make().speak("Clipboard: hunter2"))
-    assert len(FakeCommunicate.requests) == 2
+    assert len(new_speaker.heard) == 2
 
 
 def test_prewarm_uses_saved_phrases(new_speaker):
     asyncio.run(new_speaker.make().prewarm())
     asyncio.run(new_speaker.make().prewarm())
-    assert len(FakeCommunicate.requests) == len(tts_module.PREWARM_PHRASES)
+    assert len(new_speaker.heard) == len(tts_module.PREWARM_PHRASES)
 
 
 def test_changing_the_voice_does_not_replay_the_old_one(new_speaker, monkeypatch):
     asyncio.run(new_speaker.make().speak("Muted.", cache=True))
-    monkeypatch.setattr(config, "EDGE_TTS_VOICE", "en-GB-SoniaNeural")
+    old_voice = config.PIPER_VOICE
+    monkeypatch.setattr(config, "PIPER_VOICE", "en_GB-alba-medium")
     asyncio.run(new_speaker.make().speak("Muted.", cache=True))
-    assert [voice for _, voice in FakeCommunicate.requests] == [
-        tts_module.tts.edge_voice, "en-GB-SoniaNeural",
+    assert [voice for _, voice in new_speaker.heard] == [
+        old_voice, "en_GB-alba-medium",
     ]
 
 
@@ -235,18 +240,18 @@ def test_disk_cache_is_pruned(new_speaker, monkeypatch):
     speaker = new_speaker.make()
     for text in ["One.", "Two.", "Three."]:
         asyncio.run(speaker.speak(text, cache=True))
-    assert len(list(tts_module.CACHE_DIR.glob("*.mp3"))) == 2
+    assert len(list(tts_module.CACHE_DIR.glob("*.wav"))) == 2
 
 
 def test_clearing_chat_memory_clears_both_caches(new_speaker, monkeypatch):
     command_cache.put("volume like a rock concert", "fp", [{"action": "set_volume", "level": 100}])
-    tts_module.tts._remember("Muted.", b"mp3-audio")
-    assert list(tts_module.tts.cache_dir.glob("*.mp3"))
+    voice = new_speaker.make()
+    asyncio.run(voice.speak("Muted.", cache=True))
+    assert list(tts_module.tts.cache_dir.glob("*.wav"))
 
     monkeypatch.setattr(chat, "_memory", SimpleNamespace(clear_history=lambda: None))
     client = TestClient(create_app(), base_url="http://127.0.0.1:8000")
     assert client.delete("/api/v1/history").status_code == 200
 
     assert command_cache.get("volume like a rock concert", "fp") is None
-    assert not list(tts_module.tts.cache_dir.glob("*.mp3"))
-    assert "Muted." not in tts_module.tts._cache
+    assert not list(tts_module.tts.cache_dir.glob("*.wav"))

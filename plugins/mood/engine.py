@@ -30,6 +30,10 @@ class MoodEngine:
         return (self.api.settings.get('mood.calm_mode', False) is True or any(self.scenes.values())
                 or bool(self.scenes) and self.quiet())
 
+    def allows_idle_expression(self):
+        with self.lock:
+            return not (self.calm() or self.quiet())
+
     @staticmethod
     def owner(topic, payload, plugin_id):
         if topic.startswith('scene.'):
@@ -52,7 +56,7 @@ class MoodEngine:
     def _refresh(self):
         selected = self._select()
         current = {k: selected[k] for k in self._idle()} if selected else self._idle()
-        if not selected and self.persona_face != 'idle' and not (self.calm() or self.quiet()):
+        if not selected and self.persona_face != 'idle' and self.allows_idle_expression():
             current['mood'] = self.persona_face
         if current != self.current:
             previous = self.current['mood']

@@ -19,8 +19,9 @@ class ScheduleItem:
 
 
 class ScheduleAdapter:
-    def __init__(self, *, now=datetime.now, log=None, facts_reader=None):
+    def __init__(self, *, now=datetime.now, log=None, facts_reader=None, strict=False):
         self.now, self.log = now, log or logging.getLogger(__name__)
+        self.strict = strict
         self._warned = set()
         if facts_reader is None:
             from services.schedule_facts_readonly import facts
@@ -31,6 +32,8 @@ class ScheduleAdapter:
         try:
             return fn()
         except Exception as error:
+            if self.strict:
+                raise ValueError(f'College {source} are unavailable. Check College Schedules and try again.') from error
             self._once(source, f'College {source} unavailable ({type(error).__name__}); skipping it.')
             return []
 
@@ -71,6 +74,20 @@ class ScheduleAdapter:
                 self._once('empty', 'No College Schedules timetable yet; schedule alerts remain quiet.')
                 return []
             return self._classes(day, self.facts_reader())
+        return self._read('classes', read)
+
+    def classes_between(self, first: date, days: int) -> list[ScheduleItem]:
+        """Read a short calendar span against one snapshot of dated schedule facts."""
+        days = self._days(days)
+        if not isinstance(first, date) or isinstance(first, datetime):
+            raise ValueError('Use a calendar date')
+
+        def read():
+            from services.proactive import timetable
+            if not timetable.load():
+                return []
+            known = self.facts_reader()
+            return [item for offset in range(days) for item in self._classes(first + timedelta(days=offset), known)]
         return self._read('classes', read)
 
     def next_classes(self, n: int = 1) -> list[ScheduleItem]:

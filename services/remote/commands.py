@@ -72,6 +72,7 @@ def note_number(args):
 def build_registry():
     from . import handlers
     from . import panel
+    from . import voice
     registry = Registry()
     for identity, handler, validate in (
         ('status', panel.status, no_args), ('schedule', panel.schedule, no_args),
@@ -83,6 +84,7 @@ def build_registry():
         ('stop_focus', handlers.stop_focus, no_args), ('set_scene', handlers.set_scene, text_args('name', 48)),
         ('read_todos', handlers.read_todos, no_args), ('add_note', handlers.add_note, text_args('text', 4000)),
         ('ask_friday', handlers.ask_friday, text_args('text', 4000)),
+        ('voice_command', voice.transcribe, voice.arguments),
     ):
         registry.register(identity, handler, risk='safe', validate=validate)
     for identity, handler, validate in (

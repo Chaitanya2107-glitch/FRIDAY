@@ -153,10 +153,6 @@ def model_profile(request, monkeypatch):
     FakeModelGateway(monkeypatch).use("on" if verifies_model else mode)
 
 
-async def _no_download(self):
-    pass
-
-
 # Tests never write to the real logs/friday.log (their made-up errors looked like FRIDAY's own)
 for handler in [h for h in logger.handlers if isinstance(h, logging.FileHandler)]:
     logger.removeHandler(handler)
@@ -260,7 +256,6 @@ def isolated_caches(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.setattr(tts_module.tts, "cache_dir", tmp_path / "tts_cache")  # the shared one
     # ...nor the real Piper voice: it's never downloaded (prewarm) or found (so never spoken) in tests
     monkeypatch.setattr(tts_module, "PIPER_DIR", tmp_path / "piper")
-    monkeypatch.setattr(tts_module.TextToSpeech, "ensure_piper_voice", _no_download)
     # ...nor the real Spotify login: Spotify starts out disconnected in every test
     monkeypatch.setattr(spotify_auth, "TOKEN_PATH", tmp_path / "spotify_token.json")
     # ...nor the real file index: it starts empty

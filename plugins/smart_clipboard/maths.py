@@ -85,7 +85,35 @@ def equation(text: str) -> str | None:
     return next(iter(names)) if len(names) == 1 else None
 
 
+def equations(text):
+    """Recognize math equalities without running a solver during clipboard polling."""
+    parts = re.split(r'[;\r\n]+', text.strip())
+    if not 1 <= len(parts) <= 6 or any(part.count('=') != 1 for part in parts):
+        return None
+    source = re.sub(r'[²³]', lambda m: '^' + {'²': '2', '³': '3'}[m[0]], '; '.join(parts))
+    names = {node.id for side in re.split(r'[=;]', source) for node in ast.walk(tree(side, symbolic=True))
+             if isinstance(node, ast.Name) and node.id in SYMBOLS}
+    return source if names else None
+
+
+def explicit_calculation(text):
+    from services.computation.commands import canonical
+    from services.computation.engine import MAX_INPUT
+
+    if len(text) > MAX_INPUT:
+        return None
+    command = canonical(text)
+    return command if command and command.split()[0] not in {"engine", "story", "science"} else None
+
+
 def math_score(text: str, symbolic: bool) -> float:
+    if symbolic and explicit_calculation(text):
+        return .97
+    if symbolic and 0 < len(text) <= 320 and '=' in text:
+        try:
+            return .97 if equations(text) else 0.
+        except (ValueError, SyntaxError, ArithmeticError, TypeError):
+            return 0.
     # Ambiguous dates, telephone numbers, versions, amounts and bare literals win
     # over arithmetic. A subtraction requires spaces; other operators are clear.
     if (not text or len(text) > 160 or re.search(r'[$€£₹¥,:;\[\]{}\'"_]', text)
@@ -104,7 +132,13 @@ def math_score(text: str, symbolic: bool) -> float:
             return 0.0
         safe_arithmetic(text)
         return .94
-    except Exception:
+    except SyntaxError:
+        if symbolic:
+            from services.computation.commands import match_command
+            if match_command(text):
+                return .94
+        return 0.0
+    except (ValueError, ArithmeticError, TypeError):
         return 0.0
 
 
@@ -117,9 +151,22 @@ class MathActions:
         return self.has_sympy or self.api.get_service('math_engine') is not None
 
     def run(self, text: str) -> str:
+        result = self.calculate(text)
+        if isinstance(result, str):
+            return result
+        if not result.success:
+            raise ValueError(result.value)
+        return result.render()
+
+    def calculate(self, text):
+        service = self.api.get_service('math_engine')
+        explicit = explicit_calculation(text) if self.has_sympy else None
+        if self.has_sympy and (service is None or explicit):
+            from services.science import compute
+            source = equations(text) if '=' in text and not explicit else None
+            return compute('solve ' + source if source else text)
         variable = equation(text) if '=' in text else None
         command = f'solve {normalize(text)} for {variable}' if variable else f'calculate {normalize(text)}'
-        service = self.api.get_service('math_engine')
         if service is not None:
             # Providers are trusted in-process code and must keep this contract offline.
             if hasattr(service, 'calculate'):
@@ -135,17 +182,13 @@ class MathActions:
             if isinstance(result, dict) and result.get('ok', result.get('success', True)):
                 return str(result.get('value', result.get('text', '')))
             raise ValueError('Local math service unavailable.')
-        if self.has_sympy:
-            from services.computation.engine import calculate
-            result = calculate(command)
-            if not result.success:
-                raise ValueError('Calculation unavailable.')
-            return result.render()
         if variable:
             raise ValueError('Solving needs a local math engine.')
         return safe_arithmetic(text)
 
     def preview(self, text: str) -> str:
+        if explicit_calculation(text):
+            return 'Solve with the local science engine.'
         if '=' not in text:
             return safe_arithmetic(text)
         # Only a small linear polynomial is cheap enough for a passive preview.

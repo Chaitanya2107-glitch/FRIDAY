@@ -120,7 +120,7 @@ def test_review_refuses_overlaps_and_malformed_cells_without_crashing():
 
 
 @pytest.mark.parametrize('filename,data', [('fake.png', CSV), ('fake.jpg', b'\xff\xd8\xffgarbage'),
-    ('fake.pdf', CSV), ('fake.xlsx', CSV), ('fake.docx', fixture_bytes('.xlsx')),
+    ('fake.pdf', CSV), ('fake.xlsx', CSV), pytest.param('fake.docx', fixture_bytes('.xlsx'), id='xlsx-as-docx'),
     ('binary.csv', b'Day,Subject\n\x00\x01'), ('script.exe', CSV), ('../escape.csv', CSV),
     ('C:\\temp\\table.csv', CSV), ('table.csv:stream', CSV), ('test.csv ', CSV)])
 def test_type_spoofing_and_filename_paths_are_refused(filename, data):

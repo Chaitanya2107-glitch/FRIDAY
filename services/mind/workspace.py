@@ -25,6 +25,13 @@ def _task_completed():
         publish("workspace.task_completed", {})
 
 
+def _push_progress(store, task):
+    from services.mind.push import task_progress
+
+    task_progress(store.path, task)
+
+
+
 class AmbiguousReference(ValueError):
     def __init__(self, message, candidates):
         super().__init__(message)
@@ -199,6 +206,7 @@ class Workspace:
             ident = conn.execute("INSERT INTO workspace_tasks (title, goal_id, status, updated) VALUES (?, ?, 'active', ?)",
                                  (title, goal_id, time.time())).lastrowid
         self.store.record("task", "workspace", f"Owner started task {ident}")
+        _push_progress(self.store, ident)
         return ident
 
     @staticmethod
@@ -247,6 +255,7 @@ class Workspace:
             conn.execute("UPDATE workspace_tasks SET cursor = ?, status = ?, evidence = ?, updated = ? WHERE id = ?",
                          (cursor, status, json.dumps(task["evidence"]), time.time(), ident))
         self.store.record("task", "workspace", f"Owner reported step completion for task {ident}", status="reported")
+        _push_progress(self.store, ident)
         if status == "completed":
             _task_completed()
 
@@ -269,6 +278,8 @@ class Workspace:
                          (status, note if status == "blocked" else "", json.dumps(task["evidence"]), time.time(), ident))
         self.store.record("task", "workspace", f"Owner set task {ident} to {status}",
                           status="reported" if status == "completed" else "completed")
+        if status in {"active", "completed"}:
+            _push_progress(self.store, ident)
         if status == "completed":
             _task_completed()
 

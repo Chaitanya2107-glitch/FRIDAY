@@ -1,4 +1,4 @@
-const CACHE = 'friday-remote-44f4abdb6c504c88';
+const CACHE = 'friday-remote-991cf81f687231ed';
 const shell = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', event => event.waitUntil((async () => {
   const cache = await caches.open(CACHE);

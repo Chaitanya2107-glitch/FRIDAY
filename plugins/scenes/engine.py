@@ -12,7 +12,7 @@ from uuid import uuid4
 from services import settings_store
 from services.remote.context import origin_scope, remote_origin as transport_origin
 
-from .catalog import Catalog
+from .catalog import BODY_DOUBLE, Catalog
 from .registry import Skipped
 from .triggers import Triggers
 
@@ -48,6 +48,8 @@ class Scenes:
         self.triggers = Triggers(self, desktop.processes)
         self._last_mood = 0
         from .presence import PresenceRules
+        from .protocols import Protocols
+        self.protocols = Protocols(self)
         self.presence = PresenceRules(self)
 
     @staticmethod
@@ -86,10 +88,15 @@ class Scenes:
     def awaiting(self):
         return bool(self.pending and self.pending['expires'] >= self.now())
 
+    def protocol_pending(self):
+        return bool(self.pending and self.pending['kind'].startswith('protocol_'))
+
     def dismiss_pending(self):
         with self.lock:
+            pending, self.pending = self.pending, None
+            if pending and pending['kind'] == 'protocol_step':
+                self.protocols.abandon(pending['run'], 'Protocol stopped.')
             self.presence.scene_declined()
-            self.pending = None
             self.sync_commands()
 
     def sync_commands(self):
@@ -104,6 +111,8 @@ class Scenes:
 
     def _card(self, title, body, kind, **details):
         self.ensure_active()
+        if self.protocol_pending():
+            return result('Answer the current protocol question first.', ok=False, error='protocol_waiting')
         from services.automation.intent import cancel_pending_confirmation
         from services.learning.origin import current_actor
         from services.mind.speech_budget import budget, delivery_id
@@ -152,15 +161,21 @@ class Scenes:
                 return True
         return False
 
+    def requires_confirmation(self, scene):
+        approved = self.api.settings.get('approved_scenes', {}).get(scene['key']) == scene['hash']
+        return ((scene['confirm_first_run'] and not approved)
+                or (self._closes(scene) and not scene['close_without_asking']))
+
     def request(self, name):
         with self.lock:
             self.ensure_active()
+            if self.protocol_pending():
+                return result('Answer the current protocol question first.', ok=False, error='protocol_waiting')
             if self.needs_recovery:
                 return self.offer_recovery()
             try:
                 scene = self.catalog.get(name)
-                approved = self.api.settings.get('approved_scenes', {}).get(scene['key']) == scene['hash']
-                if (scene['confirm_first_run'] and not approved) or (self._closes(scene) and not scene['close_without_asking']):
+                if self.requires_confirmation(scene):
                     return self._card('Preview ' + scene['name'] + ' mode', self.preview(scene), 'start',
                                       name=scene['key'], hash=scene['hash'])
                 return self._start(scene)
@@ -177,9 +192,21 @@ class Scenes:
             self.ensure_active()
             pending = self.pending
             if not self.awaiting() or nonce is not None and nonce != pending['nonce']:
+                if self.protocol_pending() and not self.awaiting():
+                    self.dismiss_pending()
                 return result('That scene confirmation expired. Ask for the scene again.', ok=False, error='expired_confirmation')
             if choice not in {'yes', 'no', 'disable'}:
                 return result('Answer yes or no.', ok=False, error='invalid_answer')
+            if self.protocol_pending():
+                from .protocols import local_owner
+                if not local_owner():
+                    return result('Protocol confirmation is available at the laptop.', ok=False, error='local_only')
+                self.pending = None
+                self.sync_commands()
+                try:
+                    return self.protocols.answer(pending, choice)
+                except (ValueError, OSError, TypeError) as error:
+                    return result(str(error), ok=False, error='invalid_protocol')
             self.pending = None
             self.sync_commands()
             from services.mind.speech_budget import feedback
@@ -227,6 +254,8 @@ class Scenes:
 
     def _start(self, scene):
         from services.automation import autonomy
+        if scene['key'] == BODY_DOUBLE:
+            return self._apply(scene)
         if self.presence.applying_owner:
             return self._apply(scene)
         risky = any(action['type'] not in self.presence.actions.safe_scene_actions
@@ -240,8 +269,19 @@ class Scenes:
             value['speech'] = '' if autonomy.action_level('run_scene') == autonomy.SILENT else value['text']
         return value
 
-    def _apply(self, scene, receipt=None):
+    def _apply(self, scene, receipt=None, *, identity=None):
         self.ensure_active()
+        body_double = scene['key'] == BODY_DOUBLE
+        if body_double:
+            from .protocols import local_owner
+            from services.mind.body_double import current
+
+            job = current() if local_owner() and not self.presence.applying_owner else None
+            if job is None:
+                return result('Enable sensors.body_double in local alive settings and restart FRIDAY.', ok=False) | {'speech': ''}
+            if self.active and self.active.get('key') == BODY_DOUBLE:
+                return result('Body Double is already active.') | {'speech': ''}
+            job.enable()
         incoming_remote = transport_origin.get()
         actions = self.catalog.actions(scene)
         for action in actions:
@@ -253,7 +293,7 @@ class Scenes:
         now = self.now()
         self.pending = None
         self.remote_events = incoming_remote
-        self.active = dict(id='scenes:' + uuid4().hex, name=scene['name'], key=scene['key'], hash=scene['hash'], epoch=self.epoch,
+        self.active = dict(id=identity or 'scenes:' + uuid4().hex, name=scene['name'], key=scene['key'], hash=scene['hash'], epoch=self.epoch,
                            since=now, ends_at=now + scene['duration_minutes'] * 60 if 'duration_minutes' in scene else None,
                            restore=scene['restore'], phase='applying', entries=[])
         if self.presence.applying_owner:
@@ -296,11 +336,15 @@ class Scenes:
         text = 'Started ' + scene['name'] + ' mode.'
         if warnings:
             text += '\n' + '\n'.join(warnings)
+        if body_double:
+            return result('Body Double is on. Return to your task window.', data=self.status()) | {'speech': ''}
         return result(text, data=self.status())
 
     def end(self, reason='command', restore=None):
         with self.lock, origin_scope(self.remote_events):
             self.ensure_active()
+            if self.protocol_pending():
+                self.dismiss_pending()
             self.pending = None
             self.sync_commands()
             if not self.active:
@@ -337,6 +381,8 @@ class Scenes:
             self.api.publish('scene.ended', dict(name=active['name'], scene_id=active['id'], reason=reason))
             if reason != 'presence_undo':
                 self.presence.release_scene(active)
+            if active.get('key') == BODY_DOUBLE:
+                return result('Body Double ended.', data=self.status()) | {'speech': ''}
             return result('Ended ' + active['name'] + ' mode.' + (' Reversible settings restored.' if should_restore else ' Settings kept.'), data=self.status())
 
     def tick(self):
@@ -347,7 +393,10 @@ class Scenes:
             self.catalog.reload()
             self.sync_commands()
             if self.pending and not self.awaiting():
-                self.pending = None
+                if self.protocol_pending():
+                    self.dismiss_pending()
+                else:
+                    self.pending = None
             if self.needs_recovery:
                 if not self.pending:
                     from services.automation.intent import is_awaiting_confirmation
@@ -383,6 +432,8 @@ class Scenes:
 
     def close(self):
         with self.lock:
+            if self.protocol_pending():
+                self.dismiss_pending()
             self.closed = True  # Journal/quiet policy survive reload/shutdown; startup asks to restore.
 
     def matches(self, text):

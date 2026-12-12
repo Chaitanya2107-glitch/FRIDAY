@@ -1,6 +1,4 @@
 import asyncio
-import io
-import sys
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -12,10 +10,9 @@ from fastapi.testclient import TestClient
 from core.config import config
 from interfaces.api.app import create_app
 from interfaces.api.routes import voice as voice_route
-from services.automation import intent
+from services.automation import actions, intent
 from services.voice import recorder as recorder_module
 from services.voice import stt as stt_module
-from services.voice import tts as tts_module
 from services.voice.recorder import Recorder, RecorderError
 
 SR = recorder_module.SAMPLE_RATE
@@ -115,12 +112,13 @@ class FakeWhisperModel:
     fail_on_gpu = False
     devices = []
 
-    def __init__(self, name, device, compute_type):
+    def __init__(self, name, device, compute_type, *, local_files_only, cpu_threads):
+        assert local_files_only and cpu_threads > 0
         if device == "cuda" and FakeWhisperModel.fail_on_gpu:
             raise RuntimeError("cuDNN not found")
         FakeWhisperModel.devices.append((device, compute_type))
 
-    def transcribe(self, audio, language, beam_size=5, vad_filter=False):
+    def transcribe(self, audio, language, **options):
         return iter([SimpleNamespace(text=" Remind me"), SimpleNamespace(text=" to stretch. ")]), None
 
 
@@ -130,15 +128,17 @@ def no_parakeet():
 
 @pytest.fixture
 def fake_whisper(monkeypatch):
-    """Parakeet unavailable, so these exercise the Whisper fallback."""
+    """Use a cached Whisper stand-in without loading a model or downloading anything."""
     FakeWhisperModel.fail_on_gpu, FakeWhisperModel.devices = False, []
     monkeypatch.setattr(stt_module, "_load_parakeet", no_parakeet)
     monkeypatch.setattr("faster_whisper.WhisperModel", FakeWhisperModel)
-    monkeypatch.setattr("torch.cuda.is_available", lambda: True)
+    monkeypatch.setattr(config, "VOICE_STT_ENGINE", "faster-whisper")
+    monkeypatch.setattr("ctranslate2.get_cuda_device_count", lambda: 1)
     return FakeWhisperModel
 
 
-def test_parakeet_is_used_first(fake_whisper, monkeypatch):
+def test_parakeet_can_be_selected(fake_whisper, monkeypatch):
+    monkeypatch.setattr(config, "VOICE_STT_ENGINE", "parakeet")
     monkeypatch.setattr(stt_module, "_load_parakeet", lambda: lambda audio: " Hey Friday, work mode. ")
     speech = stt_module.SpeechToText()
     assert speech.transcribe(np.zeros(SR, dtype=np.float32)) == "Hey Friday, work mode."
@@ -158,264 +158,21 @@ def test_falls_back_to_cpu_when_the_gpu_fails(fake_whisper):
     assert fake_whisper.devices == [("cpu", "int8")]
 
 
-# ── Text-to-speech: streaming, cache, voices ──────────────────────────────────
-
-class FakeCommunicate:
-    """edge-tts stand-in: streams `chunks`, raises a network error at index `fail_at`, calls `on_chunk(i)`."""
-    chunks = [b"a", b"b", b"c"]
-    fail_at = None
-    on_chunk = None
-    requests = []
-
-    @classmethod
-    def reset(cls):
-        cls.chunks, cls.fail_at, cls.on_chunk, cls.requests = [b"a", b"b", b"c"], None, None, []
-
-    def __init__(self, text, voice, connect_timeout):
-        FakeCommunicate.requests.append((text, voice))
-
-    async def stream(self):
-        for i, chunk in enumerate(FakeCommunicate.chunks):
-            if FakeCommunicate.fail_at == i:
-                raise ConnectionError("network down")
-            if FakeCommunicate.on_chunk:
-                FakeCommunicate.on_chunk(i)
-            yield {"type": "audio", "data": chunk}
-
-
-def requested_texts():
-    return [text for text, _ in FakeCommunicate.requests]
-
-
-@pytest.fixture
-def speaker(monkeypatch):
-    FakeCommunicate.reset()
-    monkeypatch.setattr("edge_tts.Communicate", FakeCommunicate)
-    state = SimpleNamespace(tts=tts_module.TextToSpeech(), played=[], offline=[])
-    monkeypatch.setattr(state.tts, "_play", lambda chunks, generation: state.played.append(b"".join(chunks)))
-    monkeypatch.setattr(state.tts, "_speak_offline", lambda text, generation: state.offline.append(text))
-    return state
-
-
-def test_speech_streams_straight_into_playback(speaker):
-    asyncio.run(speaker.tts.speak("hello there"))
-    assert speaker.played == [b"abc"]
-    assert speaker.offline == []
-
-
-def test_hindi_replies_use_the_hindi_voice(speaker):
-    asyncio.run(speaker.tts.speak("नमस्ते, मैं फ्राइडे हूँ।"))
-    asyncio.run(speaker.tts.speak("Hello, I'm Friday."))
-    assert [voice for _, voice in FakeCommunicate.requests] == [config.EDGE_TTS_HINDI_VOICE, config.EDGE_TTS_VOICE]
-
-
-def test_cached_confirmation_replays_without_synthesising_again(speaker):
-    asyncio.run(speaker.tts.speak("Volume set to 40%.", cache=True))
-    asyncio.run(speaker.tts.speak("Volume set to 40%.", cache=True))
-    assert requested_texts() == ["Volume set to 40%."]
-    assert speaker.played == [b"abc", b"abc"]
-
-
-def test_uncached_replies_are_not_kept(speaker):
-    asyncio.run(speaker.tts.speak("an AI reply"))
-    asyncio.run(speaker.tts.speak("an AI reply"))
-    assert requested_texts() == ["an AI reply", "an AI reply"]
-
-
-def test_offline_voice_is_used_when_edge_tts_cannot_connect(speaker):
-    FakeCommunicate.fail_at = 0
-    asyncio.run(speaker.tts.speak("hello"))
-    assert speaker.offline == ["hello"]
-
-
-def test_failure_part_way_does_not_repeat_the_reply_offline(speaker):
-    FakeCommunicate.fail_at = 2
-    asyncio.run(speaker.tts.speak("hello", cache=True))
-    assert speaker.played == [b"ab"]
-    assert speaker.offline == []
-    assert "hello" not in speaker.tts._cache
-
-
-def test_interrupted_speech_is_not_cached_or_repeated(speaker):
-    FakeCommunicate.on_chunk = lambda i: i == 1 and speaker.tts.stop()
-    asyncio.run(speaker.tts.speak("Volume set to 40%.", cache=True))
-    assert "Volume set to 40%." not in speaker.tts._cache
-    assert speaker.offline == []
-
-
-def test_cache_keeps_only_the_most_recent_phrases(speaker, monkeypatch):
-    monkeypatch.setattr(tts_module, "CACHE_ITEMS", 2)
-    for text in ["one", "two", "three"]:
-        asyncio.run(speaker.tts.speak(text, cache=True))
-    assert list(speaker.tts._cache) == ["two", "three"]
-
-
-def test_prewarm_loads_common_phrases(speaker):
-    asyncio.run(speaker.tts.prewarm())
-    assert set(speaker.tts._cache) == set(tts_module.PREWARM_PHRASES)
-
-
-def test_prewarm_gives_up_quietly_when_offline(speaker):
-    FakeCommunicate.fail_at = 0
-    asyncio.run(speaker.tts.prewarm())
-    assert len(speaker.tts._cache) == 0
-
-
-def test_known_offline_goes_straight_to_the_offline_voice(speaker, monkeypatch):
-    monkeypatch.setattr(tts_module.network, "online", False)
-    asyncio.run(speaker.tts.speak("hello"))
-    assert speaker.offline == ["hello"] and FakeCommunicate.requests == []  # no 3 s wait for edge-tts
-
-
-def test_offline_uses_piper_then_the_windows_voice(monkeypatch):
-    speaker = tts_module.TextToSpeech()
-    used = []
-    monkeypatch.setattr(speaker, "_speak_piper", lambda text, generation: used.append(("piper", text)))
-
-    class FakeEngine:
-        def connect(self, *args):
-            return "callback"
-
-        def disconnect(self, token):
-            pass
-
-        def say(self, text):
-            used.append(("windows", text))
-
-        def runAndWait(self):
-            pass
-
-        def setProperty(self, name, value):  # the speech speed, set on every use
-            pass
-
-    monkeypatch.setattr(speaker, "_get_offline_engine", lambda: FakeEngine())
-    speaker._speak_offline("hello", speaker.generation)
-    speaker._speak_offline("नमस्ते", speaker.generation)  # the Piper voice can't read Hindi
-
-    def piper_missing(text, generation):
-        raise tts_module.TTSError("The offline voice isn't downloaded yet")
-
-    monkeypatch.setattr(speaker, "_speak_piper", piper_missing)
-    speaker._speak_offline("bye", speaker.generation)
-    assert used == [("piper", "hello"), ("windows", "नमस्ते"), ("windows", "bye")]
-
-
-def test_piper_plays_sentence_by_sentence_until_stopped(monkeypatch):
-    speaker = tts_module.TextToSpeech()
-    chunks = [SimpleNamespace(sample_rate=22050, audio_float_array=[0.1, 0.2]) for _ in range(3)]
-    stream = FakeStream(on_write=lambda n: n == 2 and speaker.stop())  # stopped during the 2nd sentence
-
-    class FakeVoice:
-        def synthesize(self, text):
-            yield from chunks
-
-    monkeypatch.setattr(speaker, "_get_piper", lambda: FakeVoice())
-    monkeypatch.setitem(sys.modules, "pyaudio", SimpleNamespace(
-        PyAudio=lambda: SimpleNamespace(open=lambda **kw: stream, terminate=lambda: None), paFloat32=1))
-    speaker._speak_piper("One. Two. Three.", speaker.generation)
-    assert stream.writes == 2 and stream.closed
-
-
-def test_piper_voice_missing_is_a_tts_error():
-    with pytest.raises(tts_module.TTSError, match="isn't downloaded yet"):
-        tts_module.TextToSpeech()._get_piper()
-
-
-# ── Text-to-speech: playback and stopping ─────────────────────────────────────
-
-class FakeStream:
-    def __init__(self, on_write):
-        self.writes, self.on_write, self.stopped, self.closed = 0, on_write, False, False
-
-    def write(self, data):
-        self.writes += 1
-        self.on_write(self.writes)
-
-    def stop_stream(self):
-        self.stopped = True
-
-    def close(self):
-        self.closed = True
-
-
-@pytest.fixture
-def fake_speakers(monkeypatch):
-    """Five decoded audio frames per clip, played into fake speaker streams."""
-    state = SimpleNamespace(streams=[], on_write=lambda n: None)
-
-    class FakePyAudio:
-        def open(self, **kwargs):
-            stream = FakeStream(lambda n: state.on_write(n))
-            state.streams.append(stream)
-            return stream
-
-        def terminate(self):
-            pass
-
-    monkeypatch.setattr("pyaudio.PyAudio", FakePyAudio)
-    monkeypatch.setattr(
-        tts_module, "_decode_mp3", lambda chunks: ((np.zeros(576, dtype=np.float32), 24000) for _ in range(5))
-    )
-    return state
-
-
-def test_speech_that_finishes_normally_plays_to_the_end(fake_speakers):
-    speaker = tts_module.TextToSpeech()
-    speaker._play([b"mp3"], speaker._generation)
-    stream = fake_speakers.streams[0]
-    assert stream.writes == 5 and stream.stopped and stream.closed
-
-
-def test_stop_cuts_speech_off_mid_sentence(fake_speakers):
-    speaker = tts_module.TextToSpeech()
-    fake_speakers.on_write = lambda n: n == 2 and speaker.stop()
-
-    speaker._play([b"mp3"], speaker._generation)
-
-    stream = fake_speakers.streams[0]
-    assert stream.writes == 2
-    assert stream.closed and not stream.stopped  # closed at once, not played out
-
-
-def test_speech_queued_before_stop_never_starts(fake_speakers):
-    speaker = tts_module.TextToSpeech()
-    queued = speaker._generation
-    speaker.stop()
-    speaker._play([b"mp3"], queued)
-    assert fake_speakers.streams == []
-
-
-def _mp3_tone(samples, rate=24000):
-    import av
-
-    buffer = io.BytesIO()
-    # No ID3/Xing header frames: edge-tts streams bare MPEG audio frames, so the test does too.
-    container = av.open(buffer, "w", format="mp3", options={"id3v2_version": "0", "write_xing": "0"})
-    stream = container.add_stream("mp3", rate=rate, layout="mono")
-    tone = (0.2 * np.sin(2 * np.pi * 440 * np.arange(samples) / rate)).astype(np.float32)
-    for start in range(0, samples, 1152):
-        frame = av.AudioFrame.from_ndarray(tone[start:start + 1152].reshape(1, -1), format="fltp", layout="mono")
-        frame.sample_rate, frame.pts = rate, start
-        for packet in stream.encode(frame):
-            container.mux(packet)
-    for packet in stream.encode(None):
-        container.mux(packet)
-    container.close()
-    return buffer.getvalue()
-
-
-def test_mp3_decoder_plays_audio_that_arrives_in_small_pieces():
-    samples = 1152 * 10
-    mp3 = _mp3_tone(samples)
-    pieces = [mp3[i:i + 700] for i in range(0, len(mp3), 700)]
-
-    decoded = list(tts_module._decode_mp3(pieces))
-
-    assert {rate for _, rate in decoded} == {24000}
-    assert all(chunk.dtype == np.float32 and chunk.ndim == 1 for chunk, _ in decoded)
-    assert abs(sum(len(chunk) for chunk, _ in decoded) - samples) <= 3 * 1152  # MP3 adds a little padding
-    # The 0.2-amplitude tone must come back at its real level — raw 16-bit values would clip badly.
-    assert 0.1 < np.abs(np.concatenate([chunk for chunk, _ in decoded])).max() < 0.35
+def test_whisper_warmup_catches_missing_cuda_libraries(fake_whisper, monkeypatch):
+    class DelayedGpuFailure(fake_whisper):
+        def __init__(self, name, device, compute_type, **kwargs):
+            super().__init__(name, device, compute_type, **kwargs)
+            self.device = device
+
+        def transcribe(self, audio, language, **options):
+            if self.device == "cuda" and not options["vad_filter"]:
+                raise RuntimeError("CUDA library missing")
+            return super().transcribe(audio, language, **options)
+
+    monkeypatch.setattr("faster_whisper.WhisperModel", DelayedGpuFailure)
+    speech = stt_module.SpeechToText()
+    speech.load()
+    assert speech.ready and fake_whisper.devices == [("cuda", "float16"), ("cpu", "int8")]
 
 
 # ── Voice route: background speech ────────────────────────────────────────────
@@ -495,9 +252,10 @@ def test_cancelling_ends_the_wait_early():
 @pytest.fixture
 def voice_api(monkeypatch):
     state = SimpleNamespace(heard="tell me a fun fact", spoken=[], events=[], not_cancelled=True)
-    monkeypatch.setattr(
-        voice_route.recorder, "record", lambda: state.events.append("record") or np.zeros(SR, dtype=np.float32)
-    )
+    monkeypatch.setattr(voice_route, "record_command", lambda: state.events.append("record") or (state.heard, None))
+    monkeypatch.setattr(config, "OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    monkeypatch.setattr(config, "AI_ASSIST_ONLY", False)
+    monkeypatch.setattr(voice_route.options, "can_speak", lambda **_: True)
     monkeypatch.setattr(voice_route.tts, "stop", lambda: state.events.append("stop speech"))
 
     async def wait_until_done_speaking():
@@ -505,9 +263,8 @@ def voice_api(monkeypatch):
         return state.not_cancelled
     monkeypatch.setattr(voice_route, "_wait_until_done_speaking", wait_until_done_speaking)
 
-    monkeypatch.setattr(voice_route.stt, "transcribe", lambda audio, log=True: state.heard)
     monkeypatch.setattr(
-        voice_route, "_speak_in_background", lambda text, cache=False: state.spoken.append((text, cache))
+        voice_route, "_speak_in_background", lambda text, cache=False, **_: state.spoken.append((text, cache))
     )
     monkeypatch.setattr(voice_route, "_memory", SimpleNamespace(
         get_recent_history=lambda: [], save_message=lambda role, content: None,
@@ -520,7 +277,7 @@ def voice_api(monkeypatch):
 
     async def complete(messages, system_prompt, max_tokens):
         return SimpleNamespace(content="Octopuses have three hearts. They also have blue blood.",
-                               provider="openrouter", model="m", tokens_used=9)
+                               provider="ollama", model="m", tokens_used=9)
     monkeypatch.setattr(
         "providers.failover.get_provider",
         lambda name: SimpleNamespace(stream=stream, complete=complete, get_model_name=lambda: "m"),
@@ -545,6 +302,20 @@ def test_answer_listen_cancelled_while_waiting_never_records(voice_api):
     resp = voice_api.client.post("/api/v1/voice", json={"after_speech": True})
     assert resp.status_code == 409
     assert "record" not in voice_api.events
+
+
+@pytest.mark.parametrize("command", ["youtube an example topic", "play album Kind of Blue"])
+def test_voice_keeps_search_terms_out_of_media_services(voice_api, monkeypatch, command):
+    def forbidden(*args):
+        pytest.fail("A voice transcript reached an external media search.")
+
+    monkeypatch.setattr(actions.system, "open_url", forbidden)
+    monkeypatch.setattr(actions, "_play_collection", forbidden)
+    voice_api.heard = command
+    response = voice_api.client.post("/api/v1/voice", json={"speak": False})
+    assert response.status_code == 200
+    assert response.json()["action_success"] is False
+    assert "Type those details" in response.json()["response"]
 
 
 def test_voice_model_reply_is_returned_for_review(voice_api):
@@ -579,7 +350,7 @@ def test_cutting_off_playback_during_model_work_preserves_silent_review(voice_ap
     body = voice_api.client.post("/api/v1/voice", json={}).json()
 
     assert body["response"] == text and body["allow_speech"] is False
-    assert saved[-1] == ("assistant", text)
+    assert saved == []
     assert voice_api.events == ["stop speech", "record", "stop speech"]
     assert voice_api.spoken == []
 
@@ -599,6 +370,51 @@ def test_voice_command_confirmation_is_spoken_with_caching(voice_api, monkeypatc
 
     assert (body["action"], body["response"], body["awaiting_reply"]) == ("system", "Volume set to 40%.", False)
     assert voice_api.spoken == [("Volume set to 40%.", True)]
+
+
+def test_quiet_voice_command_returns_its_card_without_scheduling_speech(voice_api, monkeypatch):
+    voice_api.heard = "set volume to 40"
+    monkeypatch.setattr(intent.system, "set_volume", lambda level: f"Volume set to {level}%.")
+    monkeypatch.setattr(voice_route.options, "can_speak", lambda **_: False)
+
+    body = voice_api.client.post("/api/v1/voice", json={}).json()
+    assert body["response"] == "Volume set to 40%." and body["allow_speech"] is False
+    assert voice_api.spoken == []
+
+
+def test_voice_web_query_stays_local(voice_api, monkeypatch):
+    voice_api.heard = "Look up Blue Lagoon."
+    monkeypatch.setattr("services.search.web_search._search", lambda *a: pytest.fail("A transcript reached web search"))
+    body = voice_api.client.post("/api/v1/voice", json={}).json()
+    assert body["response"] == voice_route.VOICE_SEARCH_REPLY
+    assert body["transcription"] == ""
+
+
+def test_push_to_talk_reply_can_yield_to_a_spoken_follow_up(voice_api, monkeypatch):
+    import threading
+
+    captured = SimpleNamespace(identifier="captured-reply", interrupted=True, text="What time is it?",
+                               score=None, cancelled=threading.Event(), reply_finished=threading.Event())
+    monitor = SimpleNamespace(stop=lambda: None, start=lambda **kw: captured,
+                              take=lambda identifier: captured if identifier == captured.identifier else None)
+    monkeypatch.setattr(voice_route, "conversation_input", monitor)
+    voice_api.heard = "What day is it?"
+    initial = voice_api.client.post("/api/v1/voice", json={"monitor_playback": True})
+    assert initial.json()["follow_up"] == captured.identifier
+    assert voice_api.client.post("/api/v1/voice/follow-up?identifier=stale", json={}).json() is None
+    heard = voice_api.client.post(f"/api/v1/voice/follow-up?identifier={captured.identifier}", json={}).json()
+    assert heard["transcription"] == captured.text and heard["provider"] == "local"
+
+
+def test_voice_settings_validate_and_persist_before_capture(voice_api):
+    path = "/api/v1/customization/voice"
+    prefs = voice_api.client.get(path).json()
+    assert prefs["verify_speaker"] is False and "A recording can fool" in prefs["speaker_warning"]
+    assert voice_api.client.put(path, json={"sensitivity": .01}).status_code == 422
+    assert voice_api.client.put(path, json={"voice": "../outside"}).status_code == 400
+    changed = voice_api.client.put(path, json={"microphone": False, "sensitivity": .65, "cooldown": 4.}).json()
+    assert (changed["microphone"], changed["sensitivity"], changed["cooldown"]) == (False, .65, 4.)
+    assert voice_api.client.get(path).json()["microphone"] is False
 
 
 def test_voice_reply_says_when_friday_is_waiting_for_an_answer(voice_api, monkeypatch):
@@ -643,7 +459,7 @@ def test_stop_endpoint_stops_listening_and_speech(voice_api, monkeypatch):
 def test_lets_talk_and_bye_start_and_end_conversation_mode(voice_api):
     voice_api.heard = "Let's talk."
     started = voice_api.client.post("/api/v1/voice", json={"speak": False}).json()
-    assert started["conversation"] == "start" and started["response"] == "I'm all ears, Boss."
+    assert started["conversation"] == "start" and started["response"] == "Voice channel open, Boss."
     voice_api.heard = "Okay, bye Friday!"
     assert voice_api.client.post("/api/v1/voice", json={"speak": False}).json()["conversation"] == "end"
     voice_api.heard = "let's talk about my exam"

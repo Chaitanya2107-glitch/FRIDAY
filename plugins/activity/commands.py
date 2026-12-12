@@ -88,7 +88,9 @@ class Commands:
             with activity.lock:
                 if not activity.confirm_until or activity.clock.monotonic() > activity.confirm_until:
                     return result('Ask "delete my activity data" first; confirmation lasts 30 seconds.', ok=False, error='confirmation_required')
-                activity.store.delete_all()
+                if activity.timeline is not None:
+                    activity.timeline.boundary()
+                detailed = activity.store.delete_all()
                 activity.session = activity.sample = None
                 activity.rowid = None
                 activity.idle = True
@@ -99,6 +101,8 @@ class Commands:
                 activity._runtime()
                 activity.generation += 1
                 activity.api.manager.bus.forget(activity.api.plugin_id)
+                if detailed and activity.timeline is not None:
+                    activity.timeline.record_decision('history cleared', activity.started, chosen='delete all')
             return result('Your activity sessions were deleted.')
         if kind == 'categorise':
             category = match['category'].lower()

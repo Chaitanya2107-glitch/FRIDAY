@@ -219,7 +219,7 @@ def screen_setup(monkeypatch, vision_settings):
     for route in (chat, voice_route):
         monkeypatch.setattr(route, "_memory", memory)
         monkeypatch.setattr(route, "try_system_action", no_system_action)
-        monkeypatch.setattr(route, "build_search_context", no_search)
+    monkeypatch.setattr(chat, "build_search_context", no_search)
 
     return SimpleNamespace(provider=provider, memory=memory, requested=requested,
                            client=TestClient(create_app(), base_url=LOCAL))
@@ -265,14 +265,15 @@ def test_capture_failure_returns_an_error_and_saves_nothing(screen_setup, monkey
     assert screen_setup.memory.saved == []
 
 
-def test_voice_screen_question_asks_for_a_spoken_reply(screen_setup, monkeypatch):
+@pytest.mark.parametrize("base_url", ["https://external.example", "https://127.0.0.1:11434"])
+def test_voice_screen_question_holds_external_vision_provider(screen_setup, monkeypatch, base_url):
     spoken = []
 
     async def speak(text, cache=False, expected_generation=None):
         spoken.append(text)
 
-    monkeypatch.setattr(voice_route.recorder, "record", lambda: b"audio")
-    monkeypatch.setattr(voice_route.stt, "transcribe", lambda audio, log=True: "explain the error on my screen")
+    monkeypatch.setattr(voice_route, "record_command", lambda: ("explain the error on my screen", None))
+    monkeypatch.setattr(config, "OLLAMA_BASE_URL", base_url)
     monkeypatch.setattr(voice_route.tts, "speak", speak)
     monkeypatch.setattr(voice_route.tts, "stop", lambda: None)
 
@@ -280,8 +281,5 @@ def test_voice_screen_question_asks_for_a_spoken_reply(screen_setup, monkeypatch
 
     assert resp.status_code == 200
     assert resp.json()["action"] == "chat"
-    call = screen_setup.provider.calls[0]
-    assert call.messages[-1].images == [FAKE_JPEG]
-    assert call.messages[-1].content == "explain the error on my screen"
-    assert screen.SPOKEN_PROMPT in call.system_prompt
-    assert spoken == ["A code editor with an error."]
+    assert screen_setup.provider.calls == []
+    assert "A code editor with an error." not in spoken

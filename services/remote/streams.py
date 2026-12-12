@@ -50,7 +50,7 @@ def event_response(service, request):
             pending.put_nowait(event)
 
         def receive(event):
-            if event['topic'] in TOPICS:
+            if event['topic'] in TOPICS and event.get('plugin_id') != 'inner-weather':
                 try:
                     loop.call_soon_threadsafe(enqueue, event)
                 except RuntimeError:
@@ -116,7 +116,11 @@ def chat_response(service, request):
             await authorize(service, auth, 'ask')
             if result['result'] != 'completed':
                 raise Denied('conversation_refused')
-            yield frame('reply', {'text': result['data']['text'], 'allow_speech': result['data'].get('allow_speech', True) is True})
+            data = result['data']
+            reply = {'text': data['text'], 'allow_speech': data.get('allow_speech', True) is True}
+            if data.get('computation'):
+                reply['computation'] = data['computation']
+            yield frame('reply', reply)
             yield frame('done', {})
         except (Denied, OSError):
             yield frame('refused', {})

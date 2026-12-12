@@ -30,6 +30,7 @@ class ShareActivity : ComponentActivity() {
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             else { @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }
         } else null
+        val photo = file != null && intent.type?.startsWith("image/") == true
         setContent { MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFFFB347))) { Surface(Modifier.fillMaxSize()) {
             var text by remember { mutableStateOf(sharedText) }; var status by remember { mutableStateOf("") }
             var busy by remember { mutableStateOf(false) }; val scope = rememberCoroutineScope()
@@ -46,24 +47,30 @@ class ShareActivity : ComponentActivity() {
                 if (file != null) Text("Shared file: choose Send to copy it into this app's private waiting buffer. Maximum 100 MB; executable and script names are refused.")
                 else OutlinedTextField(text, { text = it }, label = { Text("Text or http(s) link") }, modifier = Modifier.fillMaxWidth(), minLines = 4)
                 Text("Safe text waits up to 15 minutes when offline. File transfers expire after 24 hours. Large files are slow because P0's request limits stay active.")
-                Button(enabled = !busy && repository.settings.paired && (file != null || text.isNotBlank()), onClick = {
+                fun send(scan: Boolean) {
                     busy = true
                     scope.launch {
                         try {
                             withContext(Dispatchers.IO) {
-                                if (file != null) Transfers(this@ShareActivity, repository).stage(file)
+                                if (file != null) Transfers(this@ShareActivity, repository).stage(file, scan)
                                 else {
                                     require(text.toByteArray(Charsets.UTF_8).size <= 4000) { "Text must be at most 4,000 bytes" }
                                     repository.handoff.command("phone_handoff", buildJsonObject { put("text", text) })
                                 }
                             }
-                            status = "Waiting for laptop. Open FRIDAY Companion to view waiting items or start its connection."
+                            status = if (scan) "Photo queued. Keep the FRIDAY Companion connection on to receive the text for confirmation."
+                                else "Waiting for laptop. Open FRIDAY Companion to view waiting items or start its connection."
                             repository.scope.launch { repository.synchronize() }
                             if (repository.settings.connection) SharingService.start(this@ShareActivity)
                         } catch (failure: Exception) { status = failure.message ?: "Could not share. Pair first and try again." }
                         finally { busy = false }
                     }
-                }) { Text(if (busy) "Saving…" else "Send to laptop") }
+                }
+                Button(enabled = !busy && repository.settings.paired && (file != null || text.isNotBlank()),
+                    onClick = { send(false) }) { Text(if (busy) "Saving…" else "Send to laptop") }
+                if (photo) OutlinedButton(enabled = !busy && repository.settings.paired, onClick = { send(true) }) {
+                    Text("Scan problem on laptop")
+                }
                 Text(status)
                 OutlinedButton(onClick = { finish() }) { Text("Close") }
             }

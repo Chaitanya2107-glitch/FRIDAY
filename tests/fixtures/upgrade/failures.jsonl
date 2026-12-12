@@ -1,0 +1,9 @@
+{"input":"Calculate inverse Laplace of 3/(s+2)","area":"science","attempted":"symbolic solver","reason":"No inverse Laplace route","timestamp":"2026-11-26T10:00:00+00:00"}
+{"input":"Compute inverse Laplace of 7/(s+5)","area":"science","attempted":"symbolic solver","reason":"No inverse Laplace route","timestamp":"2026-11-27T10:00:00+00:00"}
+{"input":"Work out inverse Laplace of 12/(s+4)","area":"science","attempted":"symbolic solver","reason":"No inverse Laplace route","timestamp":"2026-11-28T10:00:00+00:00"}
+{"input":"Calculate inverse Laplace of 2/(s+1)","area":"science","attempted":"symbolic solver","reason":"No inverse Laplace route","timestamp":"2026-11-28T12:00:00+00:00"}
+{"input":"Show deadlines between Monday and Friday","area":"intent","attempted":"deadline command matcher","reason":"Date range unsupported","timestamp":"2026-11-26T11:00:00+00:00"}
+{"input":"Show deadlines between Tuesday and Friday","area":"intent","attempted":"deadline command matcher","reason":"Date range unsupported","timestamp":"2026-11-27T11:00:00+00:00"}
+{"input":"Show deadlines between Wednesday and Friday","area":"intent","attempted":"deadline command matcher","reason":"Date range unsupported","timestamp":"2026-11-28T11:00:00+00:00"}
+{"input":"Convert 12 old coins to rupees","area":"science","attempted":"units","reason":"Unknown unit","timestamp":"2026-11-20T11:00:00+00:00"}
+{"input":"An undated M1 example","attempted":"symbolic solver","reason":"No solver"}

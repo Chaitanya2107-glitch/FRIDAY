@@ -30,6 +30,7 @@ _SOURCES = MappingProxyType({
     'strongest_thought': 'services.mind.thoughts.alive, ordered by current strength',
     'live_thoughts': 'services.mind.thoughts.alive',
     'quiet': 'services.quiet_mode.enabled, current mode, and conversation settings',
+    'scene': 'Current scene from the local scenes plugin',
     'focus': 'Current focus timer, study or exam scene, or screen focus',
     'battery': 'services.briefing_context.battery',
     'idle': 'services.activity.log.idle_seconds',
@@ -152,7 +153,7 @@ def _collect(now):
     situation = temporal_memory.situation(now)
     live_thoughts = _read('thoughts', (), thoughts.alive, now)[:4]
     strongest = live_thoughts[0] if live_thoughts else None
-    _, timer, focused = focus_state()
+    scene, timer, focused = focus_state()
     quiet = (quiet_enabled() or mode.get('quiet', False) or not preferences.get('on', True)
              or preferences.get('paused_until', 0) > now.timestamp())
 
@@ -172,6 +173,7 @@ def _collect(now):
         'strongest_thought': vars(strongest) | {'at': strongest.at.isoformat()} if strongest else None,
         'live_thoughts': [{'kind': thought.kind, 'data': thought.data} for thought in live_thoughts],
         'quiet': bool(quiet),
+        'scene': scene,
         'focus': focused,
         'battery': battery(),
         'idle': idle,

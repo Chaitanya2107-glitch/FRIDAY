@@ -21,6 +21,7 @@ MAX_RUNS = 200
 OFFER_SECONDS = 120
 undo_lock = Lock()
 _current = ContextVar('autonomy_current_receipt', default=None)
+_capture = ContextVar('autonomy_capture_step', default=None)
 _EPOCH = uuid4().hex
 
 
@@ -115,7 +116,8 @@ def capped_level(action, row, target=None):
 
 def append_run(state, row):
     if len(state['runs']) >= MAX_RUNS:
-        oldest = next((run for run in state['runs'] if run.get('status') not in {'running', 'undoing'}), None)
+        oldest = next((run for run in state['runs'] if run.get('status') not in {'running', 'undoing'}
+                       and not (run.get('status') == 'awaiting_confirmation' and run.get('epoch', _EPOCH) == _EPOCH)), None)
         if oldest is None:
             raise ValueError('Finish a running action before starting another.')
         state['runs'].remove(oldest)
@@ -123,21 +125,49 @@ def append_run(state, row):
 
 
 class Receipt:
-    def __init__(self, action, *, tokens=(), origin='owner'):
+    def __init__(self, action, *, tokens=(), origin='owner', protocol_rule=None, parent_checkpoint=None):
         self.action = action
         self.id = uuid4().hex
         self.origin = origin
         self.tokens = list(tokens)
+        self.parent_checkpoint = parent_checkpoint
         self.status = 'completed'
-        update(lambda state: append_run(state, dict(id=self.id, action=action, at=time.time(), origin=origin,
-                                                    status='running', tokens=self.tokens, undone=False, epoch=_EPOCH)))
+        row = dict(id=self.id, action=action, at=time.time(), origin=origin,
+                   status='running', tokens=self.tokens, undone=False, epoch=_EPOCH)
+        if protocol_rule is not None:
+            row['protocol_rule'] = protocol_rule
+        update(lambda state: append_run(state, row))
 
     def checkpoint(self, tokens):
         self.tokens = list(tokens)
+        if self.parent_checkpoint:
+            self.parent_checkpoint(self.tokens)
         update(lambda state: _run(state, self.id).update(tokens=self.tokens))
 
     def add(self, token):
         self.checkpoint([*self.tokens, token])
+
+    def finish(self, status):
+        self.status = status
+        update(lambda state: _run(state, self.id).update(status=status, tokens=self.tokens))
+
+    @contextmanager
+    def as_parent(self):
+        current = _current.set(self)
+        try:
+            yield
+        finally:
+            _current.reset(current)
+
+
+@contextmanager
+def capture_step(action, checkpoint):
+    """Include a native action's ownership tokens in its containing protocol."""
+    token = _capture.set((action, checkpoint))
+    try:
+        yield
+    finally:
+        _capture.reset(token)
 
 
 def _run(state, identity):
@@ -155,16 +185,18 @@ def _owner_origin():
 
 @contextmanager
 def record(action, *, tokens=(), origin=None, learn=True):
-    nested = _current.get() is not None
-    receipt = Receipt(action, tokens=tokens, origin='component' if nested else origin or _owner_origin())
-    current = _current.set(receipt)
+    capture = _capture.get()
+    callback = capture[1] if capture and capture[0] == action else None
+    nested = _current.get() is not None or callback is not None
+    receipt = Receipt(action, tokens=tokens, origin='component' if nested else origin or _owner_origin(),
+                      parent_checkpoint=callback)
     try:
-        yield receipt
+        with receipt.as_parent():
+            yield receipt
     except BaseException:
         receipt.status = 'failed'
         raise
     finally:
-        _current.reset(current)
         def finish(state):
             _run(state, receipt.id).update(status=receipt.status, tokens=receipt.tokens)
             if learn and receipt.origin == 'owner' and action not in CONFIRM_ACTIONS:
@@ -186,6 +218,14 @@ def reject(action):
         row.update(declined(row))
         return row['level']
     return update(change)
+
+
+def protocol_step_done(action):
+    if action not in CONFIRM_ACTIONS:
+        def change(state):
+            row = _policy(state, action)
+            row.update(accepted(row))
+        update(change)
 
 
 def automatic_feedback(identity, yes):
@@ -277,8 +317,9 @@ def demote(run):
         row = _run(state, run['id'])
         if row.get('demoted'):
             return
-        policy = (next((rule for rule in state['rules'] if rule['id'] == row['rule']), None)
-                  if 'rule' in row else _policy(state, row['action']))
+        rule_id = row.get('rule', row.get('protocol_rule'))
+        policy = (next((rule for rule in state['rules'] if rule['id'] == rule_id), None)
+                  if rule_id else _policy(state, row['action']))
         if policy is not None:
             policy.update(declined(policy))
         row['demoted'] = True
@@ -383,6 +424,20 @@ def _restore(token):
     if kind == 'app_process':
         from services.automation.app_finder import close_owned
         return close_owned(token)
+    if kind == 'protocol_irreversible':
+        return token['note']
+    if kind == 'protocol_phone':
+        from services.presence import phone
+        return phone.undo_mode(token)
+    if kind == 'protocol_audio':
+        from services.scene_runtime import services
+        manager, scenes, _ = services()
+        if scenes is None:
+            raise ValueError('Enable scenes to restore protocol audio.')
+        value = manager.invoke(scenes.api, scenes.protocols.steps.restore_audio, token)
+        if not isinstance(value, str):
+            raise ValueError('Audio restoration could not be completed.')
+        return value
     if kind == 'unavailable':
         raise ValueError('I have no safe way to undo that action.')
     raise ValueError('This effect has no safe reversal.')
@@ -393,7 +448,8 @@ def undo_latest(expected=None):
         row = last_run()
         if row is None or expected is not None and row['id'] != expected:
             return False, 'No FRIDAY action to undo.'
-        if row.get('status') == 'awaiting_confirmation' or row.get('status') == 'running' and row.get('epoch') == _EPOCH:
+        if (row.get('status') == 'awaiting_confirmation' and row.get('epoch', _EPOCH) == _EPOCH
+                or row.get('status') == 'running' and row.get('epoch') == _EPOCH):
             return False, 'That action has not finished yet.'
         if 'rule' in row:
             from services.presence.commands import controller
@@ -419,6 +475,6 @@ def undo_latest(expected=None):
                 else:
                     tokens.pop()
                 update(lambda state: _run(state, row['id']).update(tokens=tokens, undone=not tokens))
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
             return False, ' '.join([*notes, str(error)])
         return True, ' '.join(notes)

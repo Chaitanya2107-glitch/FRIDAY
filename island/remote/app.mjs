@@ -55,7 +55,7 @@ function drainQueue() {
 }
 function connectivity(reachable) {
   online = reachable;
-  if (!reachable) { clearPrivateCheck(); clearGoals(); }
+  if (!reachable) { clearPrivateCheck(); clearGoals(); voice.cancel(); }
   renderPresence();
   renderWellbeing();
   renderGoalControls();
@@ -63,11 +63,11 @@ function connectivity(reachable) {
   $('#connection').classList.toggle('stale', !reachable);
   const age = lastStatus ? Math.max(0, Math.floor((Date.now() - lastStatus.savedAt) / 60000)) : null;
   text('#connection', reachable ? 'Laptop reachable · private connection' : `Laptop unreachable${age !== null ? ` · last known status ${age < 1 ? 'less than 1 min' : age + ' min'} ago` : ''}`);
-  document.querySelectorAll('[data-command], [data-scene], #send, #talk, #revoke').forEach(button => {
+  document.querySelectorAll('[data-command], [data-scene], #send, #revoke').forEach(button => {
     const safe = queueable(button.dataset.command || (button.dataset.scene && 'set_scene'));
-    button.disabled = (!reachable && !safe) || (sending && ['send', 'talk'].includes(button.id));
+    button.disabled = (!reachable && !safe) || (sending && button.id === 'send');
   });
-  if (!window.SpeechRecognition && !window.webkitSpeechRecognition) $('#talk').disabled = true;
+  voice.enable(reachable && !sending);
 }
 function remaining(focus) {
   const seconds = focus?.remaining_s;
@@ -249,6 +249,7 @@ function showSchedule() {
 async function showScreen(name) {
   clearGoals();
   if (name !== 'home') clearPrivateCheck();
+  if (name !== 'chat') voice.cancel();
   document.querySelectorAll('.screen').forEach(section => { section.hidden = section.id !== name; });
   document.querySelectorAll('[data-screen]').forEach(button => button.setAttribute('aria-current', button.dataset.screen === name ? 'page' : 'false'));
   try {
@@ -289,12 +290,15 @@ async function runCommand(command, args = {}) {
   try {
     const result = await request(identity, 'POST', 'commands', { command, args });
     if (result.result === 'approval_required') {
-      challenge = { ...result, createdAt: Date.now() }; $('#approval-pin').value = '';
-      text('#confirm-description', `${result.command.replaceAll('_', ' ')}${Object.keys(result.args || {}).length ? ' · ' + JSON.stringify(result.args) : ''}`);
-      text('#confirm-error', ''); $('#confirm').showModal();
+      showApproval(result);
     } else notice(result.data?.text || (result.result === 'completed' ? 'Done.' : 'This action needs local review.'));
     await refresh();
   } catch (error) { notice(error.message); }
+}
+function showApproval(result) {
+  challenge = { ...result, createdAt: Date.now() }; $('#approval-pin').value = '';
+  text('#confirm-description', `${result.command.replaceAll('_', ' ')}${Object.keys(result.args || {}).length ? ' · ' + JSON.stringify(result.args) : ''}`);
+  text('#confirm-error', ''); $('#confirm').showModal();
 }
 $('#confirm-form').onsubmit = async event => {
   event.preventDefault(); const button = $('#confirm-form button[type=submit]'); button.disabled = true;
@@ -313,13 +317,14 @@ async function sendChat(content) {
   if (sending) return;
   if (!online) return notice('Laptop unreachable. Messages are not queued.');
   if (!content.trim() || content.length > 4000) return;
+  voice.cancel();
   sending = true; connectivity(online); bubble(content, 'user'); $('#message').value = ''; notice('FRIDAY is thinking…');
   const controller = new AbortController(); let completed = false;
   const timeout = setTimeout(() => controller.abort(), 45000);
   try {
     const response = await request(identity, 'POST', 'chat', { command: 'ask', args: { text: content } }, { stream: true, signal: controller.signal });
     await readStream(response, (topic, payload) => {
-      if (topic === 'reply') { bubble(payload.text, 'friday'); if (payload.allow_speech !== false && $('#speak').checked && window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(payload.text)); }
+      if (topic === 'reply') bubble(payload.text, 'friday');
       if (topic === 'done') completed = true;
       if (topic === 'refused') throw Error('FRIDAY could not answer. Please try again.');
     });
@@ -328,8 +333,26 @@ async function sendChat(content) {
   } catch (error) { notice(error.message); }
   finally { clearTimeout(timeout); sending = false; connectivity(online); }
 }
+async function sendVoice(audio, speak, signal) {
+  if (!online || !identity?.paired || sending) throw Error('Voice clips are sent live. Reconnect to the laptop and try again.');
+  sending = true;
+  connectivity(online);
+  try {
+    const result = await request(identity, 'POST', 'voice', { audio, speak },
+      { signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]) });
+    if (signal.aborted) return;
+    if (result.result === 'approval_required') { showApproval(result); return; }
+    if (typeof result.data?.text !== 'string') throw Error('FRIDAY could not process the clip. Please try again.');
+    bubble(result.data.text, 'friday');
+    if (speak && result.result === 'completed') return result.data.audio;
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.networkUnavailable) throw Error('Could not reach your laptop. Record a new clip after it reconnects.');
+    throw error;
+  } finally { sending = false; connectivity(online); }
+}
 $('#chat-form').onsubmit = event => { event.preventDefault(); sendChat($('#message').value); };
-setupVoice(sendChat);
+const voice = setupVoice(sendVoice);
 $('#view-private-check').onclick = viewPrivateCheck;
 $('#view-goals').onclick = viewGoals;
 document.querySelectorAll('[data-care-choice]').forEach(button => {

@@ -21,7 +21,7 @@ def is_smart_clipboard_command(message: str) -> bool:
     """The installed plugin owns these exact phrases, including older built-ins."""
     text = normalize_command(message)
     return bool(_manager and _manager.get_service('smart_clipboard') is not None
-                and re.fullmatch(r"clipboard (?:on|off)|what(?:'|’)?s on my clipboard|(?:solve|convert) clipboard|clean clipboard link",
+                and re.fullmatch(r"clipboard (?:on|off)|what(?:'|’)?s on my clipboard|(?:solve|convert|molar mass|balance) clipboard|solve it|clean clipboard link|lab mode from clipboard",
                                  text, re.I))
 
 
@@ -120,6 +120,16 @@ async def try_command(text: str) -> ActionResult | None:
             plugin_result.set(action)
             return action
     return None
+
+
+async def try_clipboard(text: str, *, remote: bool = False) -> ActionResult | None:
+    from services.remote.context import conversation_only
+
+    if not is_smart_clipboard_command(text):
+        return None
+    if remote or conversation_only.get():
+        return ActionResult(False, 'Clipboard actions are available at your laptop.', repeatable=False, speech='')
+    return await try_command(text)
 
 
 async def try_private_search(text: str, *, remote: bool = False) -> ActionResult | None:

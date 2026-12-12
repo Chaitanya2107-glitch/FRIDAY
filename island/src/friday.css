@@ -11,12 +11,28 @@
 .friday-turn strong { display: block; font-size: 11px; color: var(--accent); margin-bottom: 4px; }
 .friday-turn p, .friday-notice p { white-space: pre-wrap; line-height: 1.45; }
 .friday-turn.private { border: 1px solid #ffb34760; }
+.odds-summary { display: grid; gap: 7px; margin-top: 8px; }
+.odds-bar { display: flex; height: 8px; border-radius: 8px; overflow: hidden; background: var(--surface-hover); }
+.odds-bar span { flex-basis: 0; background: #ffb347; }
+.odds-bar span:nth-child(2) { background: #ad7548; }
+.odds-bar span:nth-child(3) { background: #5f6174; }
+.odds-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; font-size: 11px; }
 .friday-pending { font-size: 12px; color: var(--accent); }
 .friday-notices { display: grid; gap: 8px; max-height: 120px; overflow: auto; }
 .friday-notices:has([data-plugin='briefings']) { max-height: 320px; }
 .friday-automation { white-space: pre-wrap; max-height: 160px; overflow: auto; font-size: 12px; }
 .friday-notice { padding: 10px; border: 1px solid #ffb34740; border-radius: 12px; display: flex; flex-wrap: wrap; gap: 6px; }
 .friday-notice strong, .friday-notice p { flex-basis: 100%; }
+.wrapped-host:empty { display: none; }
+.friday-wrapped { display: grid; gap: 10px; border: 1px solid #ffb34750; border-radius: 14px; padding: 12px; background: #ffb34708; overflow-wrap: anywhere; }
+.wrapped-heading { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.wrapped-heading h2, .wrapped-content h3 { margin: 0; font-size: 15px; }
+.wrapped-content { display: grid; gap: 9px; }
+.wrapped-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; }
+.wrapped-metrics div { display: grid; padding: 6px; border-radius: 8px; background: #ffb34712; font-variant-numeric: tabular-nums; }
+.wrapped-metrics strong, .wrapped-take { color: var(--accent); }
+.wrapped-apps { padding: 0; margin: 0; list-style: none; }
+.wrapped-apps li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
 .surface[data-mood='thinking'] .character { filter: drop-shadow(0 0 8px #ffb347); }
 .surface[data-mood='speaking'] .character { filter: drop-shadow(0 0 12px #8ae8cf); }
 .desktop-tools { display: grid; gap: 8px; user-select: text; }

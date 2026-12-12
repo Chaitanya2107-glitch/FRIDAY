@@ -39,7 +39,7 @@ function memoryStore() {
 }
 test('only finite safe commands can be queued; confirmation and chat never enter storage', async () => {
   const store = memoryStore(), queue = new CommandQueue(store, () => assert.fail('not sent'));
-  for (const command of ['lock_pc', 'sleep_pc', 'open_app', 'send_message', 'delete_note', 'phone_forget', 'ask', 'ask_friday', 'shell', 'revoke_self']) {
+  for (const command of ['lock_pc', 'sleep_pc', 'open_app', 'send_message', 'delete_note', 'phone_forget', 'ask', 'ask_friday', 'shell', 'revoke_self', 'voice_command']) {
     assert.equal(queueable(command), false);
     await assert.rejects(queue.enqueue(command));
   }

@@ -12,6 +12,7 @@ keyboard media keys, and says so, since it can't check the result.
 import asyncio
 import ctypes
 import os
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -199,6 +200,36 @@ async def _playing_source() -> str:
     # ponytail: only the current session (listing all needs the winrt collections package)
     session = await _current_session()
     return (session.source_app_user_model_id or "") if session and _is_playing(session) else ""
+
+
+def playing_metadata(process: str, *, timeout: float, background: tuple[str, ...] = ()) -> tuple[str, str, str]:
+    """Read the current playing track from the foreground or an approved standalone player."""
+    if SessionManager is None:
+        return '', '', ''
+
+    async def read():
+        session = await _current_session()
+        if not session or not _is_playing(session):
+            return '', '', ''
+        source = (session.source_app_user_model_id or '').casefold()
+        for candidate in (process, *background):
+            app = re.escape(candidate.casefold().removesuffix('.exe'))
+            if re.search(rf'(?<![a-z0-9]){app}(?![a-z0-9])', source):
+                break
+        else:
+            return '', '', ''
+        props = await session.try_get_media_properties_async()
+        return (candidate, props.title or '', props.artist or '') if _is_playing(session) else ('', '', '')
+
+    async def bounded():
+        return await asyncio.wait_for(read(), timeout)
+
+    future = _worker.submit(lambda: asyncio.run(bounded()))
+    try:
+        return future.result(timeout=timeout)
+    except (TimeoutError, OSError, RuntimeError):
+        future.cancel()
+        return '', '', ''
 
 
 def is_playing_in(app: str) -> bool:

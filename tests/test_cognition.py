@@ -164,14 +164,16 @@ def test_multipart_send_has_one_whole_message_record(monkeypatch):
 
 
 def test_tts_stop_is_cancelled_and_never_records_private_payload(monkeypatch):
+    from services.voice import options
     from services.voice.tts import TextToSpeech
 
     speaker = TextToSpeech()
 
-    async def interrupted(*a, expected_generation=None):
-        speaker._generation += 1
+    async def interrupted(*a):
+        speaker.stop()
 
-    monkeypatch.setattr(speaker, "_speak", interrupted)
+    monkeypatch.setattr(options, "can_speak", lambda **_: True)
+    monkeypatch.setattr(speaker, "_on_audio_thread", interrupted)
     asyncio.run(speaker.speak("clipboard password must not be retained"))
     event = cognition.latest("speech")
     assert event["status"] == "cancelled" and "password" not in event["text"]

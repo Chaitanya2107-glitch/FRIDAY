@@ -28,7 +28,7 @@ def choose(controller, api, provider, text, label):
 
 def test_math_solve_evaluate_steps_and_copy_result():
     controller, api, provider, _, now = setup_clipboard()
-    value = choose(controller, api, provider, '3x+5=20', 'Solve')
+    value = choose(controller, api, provider, '3x+5=20', 'Solve with steps')
     assert '5' in value and 'Working:' in value
     assert api.cards[-2]['body'] == 'x = 5'
     assert api.cards[-1]['actions'][0]['label'] == 'Copy result'
@@ -39,7 +39,33 @@ def test_math_solve_evaluate_steps_and_copy_result():
     assert len(api.cards) == before
     now[0] += 3
     assert choose(controller, api, provider, '12*(4+3)', 'Evaluate').startswith('84')
-    assert all(len(card['body']) <= 80 for card in api.cards)
+    assert all(len(card['body']) <= 80 for card in api.cards if 'computation' not in card)
+    assert all('Working:' in card['body'] for card in api.cards if 'computation' in card)
+
+
+def test_science_clipboard_solves_explicit_problem_and_only_logs_on_action():
+    from core.config import config
+
+    controller, api, provider, _, now = setup_clipboard()
+    raw = 'physics find force given mass=2 kg; acceleration=3 m/s^2'
+    provider.copy(raw)
+    controller.poll()
+    result = controller.command(re.fullmatch('.+', 'solve it'))
+    assert result['ok'] and raw not in result['text']
+    assert '6 N' in controller.result and 'Working:' in controller.result
+    assert api.cards[-1]['computation']['verification']['status'] == 'verified'
+    assert api.cards[-1]['computation']['latex']
+
+    failure = config.MEMORY_DIR / "computation" / "failures.jsonl"
+    now[0] += 3
+    provider.copy('calculate 3/4x')
+    controller.poll()
+    assert not failure.exists()
+    result = controller.perform(api.cards[-1]['actions'][0]['payload'])
+    assert result['ok'] and controller.result is None
+    assert api.cards[-1]['body'].startswith('I understood:')
+    assert api.cards[-1]['computation']['verification']['status'] == 'unverified'
+    assert json.loads(failure.read_text())['input'] == 'calculate 3/4x'
 
 
 @pytest.mark.parametrize('text,expected', [
@@ -153,12 +179,11 @@ def test_define_action_with_installed_wordnet_and_missing_corpus_fallback(monkey
     assert api.cards[-1]['actions'][0]['label'] == 'Search online'
 
 
-def test_chemistry_optional_and_fake_installed_package(monkeypatch):
-    import sys
+def test_chemistry_optional_and_verified_when_available(monkeypatch):
     monkeypatch.setattr(detectors, 'installed', lambda name: name == 'periodictable')
-    monkeypatch.setitem(sys.modules, 'periodictable', SimpleNamespace(formula=lambda text: SimpleNamespace(mass=98.079)))
     controller, api, provider, _, _ = setup_clipboard()
-    assert choose(controller, api, provider, 'H2SO4', 'Molar mass') == '98.079 g/mol'
+    assert 'M(H2SO4)' in choose(controller, api, provider, 'H2SO4', 'Molar mass')
+    assert api.cards[-1]['computation']['verification']['status'] == 'verified'
     monkeypatch.setattr(detectors, 'installed', lambda name: False)
     controller, *_ = setup_clipboard()
     assert controller.registry.classify('H2SO4')[0] is None

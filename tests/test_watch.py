@@ -56,12 +56,14 @@ def test_terminal_commands():
 @pytest.fixture
 def toasts(monkeypatch):
     from services.activity import log
+    from services.mind import speech_budget
     from services.reminders import service
 
     shown = []
     monkeypatch.setattr(service, "show_toast", lambda title, body, buttons=None, **kwargs: shown.append(body) or True)
     monkeypatch.setattr(log, "idle_seconds", lambda: 5)
     monkeypatch.setattr(log, "foreground_app", lambda: "windowsterminal")
+    monkeypatch.setattr(speech_budget, "current", lambda *args, **kwargs: ("terminal|normal|day", "idle", ""))
     return shown
 
 

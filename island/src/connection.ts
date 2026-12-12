@@ -1,9 +1,16 @@
 import type { Config, CommandResult, ExecutionTarget, PluginAction, Suggestion, Widget } from './types';
 import { readWidget } from './widgets.ts';
-import { readReply } from './conversation.ts';
+import { MAX_ACTIVITY_SEGMENTS, readReply } from './conversation.ts';
 import { PluginEvents } from './plugin-events.ts';
+import { activityCommand } from './command-routing.ts';
 
 interface Frame { v: number; type: string; id?: string; [key: string]: unknown }
+interface Pending {
+  resolve: (frame: Frame) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+  timeline?: { rows: unknown[]; chars: number };
+}
 export class Connection {
   private ws?: WebSocket;
   private retry?: ReturnType<typeof setTimeout>;
@@ -11,7 +18,7 @@ export class Connection {
   private generation = 0;
   private stopped = false;
   private events?: PluginEvents;
-  private pending = new Map<string, { resolve: (frame: Frame) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  private pending = new Map<string, Pending>();
   online = false;
   private config: Config['connection'];
   private receive: (frame: Frame) => void;
@@ -45,13 +52,33 @@ export class Connection {
           event => { if (generation === this.generation && this.online) this.receive({ v: 1, type: 'bus_event', event }); });
         this.events.start();
       }
-      const pending = frame.id && this.pending.get(frame.id);
+      const pending = typeof frame.id === 'string' ? this.pending.get(frame.id) : undefined;
+      if (frame.type === 'activity_timeline_chunk') {
+        if (!pending?.timeline) return;
+        const { timeline } = pending;
+        if (!Array.isArray(frame.segments) || !frame.segments.length
+            || timeline.rows.length + frame.segments.length > MAX_ACTIVITY_SEGMENTS
+            || timeline.chars + event.data.length > 64 * 1024 * 1024) {
+          clearTimeout(pending.timer);
+          this.pending.delete(frame.id!);
+          pending.reject(new Error('The activity timeline exceeds the display limit.'));
+          return;
+        }
+        timeline.rows.push(...frame.segments);
+        timeline.chars += event.data.length;
+        return;
+      }
       if (pending) {
         clearTimeout(pending.timer);
         this.pending.delete(frame.id!);
+        if (pending.timeline?.rows.length && frame.type === 'command_result' && frame.private === true
+            && frame.kind === 'activity_timeline' && frame.activity_timeline && typeof frame.activity_timeline === 'object') {
+          frame.activity_timeline = { ...frame.activity_timeline, segments: pending.timeline.rows };
+        }
         if (frame.type === 'error') pending.reject(new Error(String(frame.text ?? 'FRIDAY request failed')));
         else pending.resolve(frame);
       }
+      if (frame.type === 'command_result' && frame.model === 'activity_timeline') return;
       this.receive(frame);
     };
     ws.onerror = () => ws.close();
@@ -81,7 +108,8 @@ export class Connection {
     const id = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new Error('FRIDAY took too long. The command was not retried.')); }, timeout);
-      this.pending.set(id, { resolve, reject, timer });
+      const timeline = type === 'command' && typeof data.text === 'string' && activityCommand(data.text)?.timeline;
+      this.pending.set(id, { resolve, reject, timer, ...(timeline ? { timeline: { rows: [], chars: 0 } } : {}) });
       this.ws!.send(JSON.stringify({ v: 1, type, id, ...data }));
     });
   }

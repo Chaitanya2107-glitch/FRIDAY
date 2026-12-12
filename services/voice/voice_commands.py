@@ -16,10 +16,10 @@ import time
 
 from services.automation import clipboard, keyboard
 from services.automation.results import ActionResult
-from services.voice import wake
+from services.voice import options, speaker, wake
 from services.voice.tts import MAX_RATE, tts
 
-VOICE_ACTIONS = {"read_aloud", "stop_speaking", "speech_speed", "wake_stats"}
+VOICE_ACTIONS = {"read_aloud", "stop_speaking", "speech_speed", "wake_stats", "mute_voice", "delete_voice_profile"}
 SPEED_STEP = 15  # % per "faster" / "slower"
 COPY_WAIT_SECONDS = 0.6
 MAX_READ_CHARS = 5000
@@ -40,6 +40,10 @@ _WAKE_STATS = re.compile(r"\b(?:false wakes?|wake(?: word)? stats|(?:woke|wake) 
 def match_voice_command(text: str) -> dict | None:
     """`text` has already been through normalize_command()."""
     text = text.strip().rstrip(".!?")
+    if text.casefold() in {"mute voice", "unmute voice"}:
+        return {"type": "system", "action": "mute_voice", "muted": text.casefold() == "mute voice"}
+    if text.casefold() == "delete my voice profile":
+        return {"type": "system", "action": "delete_voice_profile"}
     if _READ.match(text):
         return {"type": "system", "action": "read_aloud"}
     if _STOP.match(text):
@@ -107,4 +111,10 @@ def run(parsed: dict) -> ActionResult:
         return ActionResult(True, "Okay.", speech="")  # nothing more to say
     if action == "speech_speed":
         return ActionResult(True, set_speed(parsed["change"]), repeatable=False)
+    if action == "mute_voice":
+        options.save(muted=parsed["muted"])
+        return ActionResult(True, "Voice is muted." if parsed["muted"] else "Voice is on.", speech="")
+    if action == "delete_voice_profile":
+        speaker.delete()
+        return ActionResult(True, "Your voice profile was deleted.", speech="")
     return ActionResult(True, wake.stats(), repeatable=False)

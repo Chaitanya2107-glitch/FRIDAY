@@ -13,7 +13,20 @@ PROMPT = (PERSONAL_ASSISTANT_ROLE + '\nThis is an isolated remote conversation. 
 
 
 async def answer(text):
+    from services.activity import reconstruct
+    from services.mind import milestones, odds, routine, wagers
     from services.mind.coaching_commands import try_command
+
+    if reconstruct.match(text) is not None:
+        return ProviderResponse(reconstruct.LOCAL_ONLY, 'local', 'activity_timeline', metadata={'allow_speech': False})
+    if routine.match(text) is not None:
+        return ProviderResponse(routine.LOCAL_ONLY, 'local', 'routine', metadata={'allow_speech': False})
+    if odds.match(text) is not None:
+        return ProviderResponse(odds.LOCAL_ONLY, 'local', 'odds', metadata={'allow_speech': False})
+    if wagers.match(text):
+        return ProviderResponse(wagers.LOCAL_ONLY, 'local', 'wagers', metadata={'allow_speech': False})
+    if milestones.match(text):
+        return ProviderResponse(milestones.LOCAL_ONLY, 'local', 'milestones', metadata={'allow_speech': False})
     private = await try_command(text, conversation=True)
     if private is not None:
         return ProviderResponse(private.message, 'local', 'coaching', metadata={'allow_speech': False})

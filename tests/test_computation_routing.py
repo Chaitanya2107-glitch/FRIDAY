@@ -21,6 +21,8 @@ from services.computation import commands
     ("write a story about lost stars and then open chrome", "story about lost stars and then open chrome"),
     ("tell me a story mystery seed=7", "story mystery seed=7"),
     ("vector dot [1,2,3]; [4,5,6]", "vector dot [1,2,3]; [4,5,6]"),
+    ("3x+5=20", "solve 3x+5=20"),
+    ("x squared plus three x", "calculate x squared plus three x"),
 ])
 def test_recognized_commands_preserve_payload(message, expected):
     assert commands.match_command(message) == expected
@@ -31,6 +33,7 @@ def test_recognized_commands_preserve_payload(message, expected):
     "remember that I like chemistry", "limit valorant to 2 hours a day",
     "convert my clipboard to uppercase", "system stats", "what is calculus",
     "I have plans to write a story", "do not calculate 1+1",
+    "2026-11-25", "20/11/2026", "folder/notes.txt",
 ])
 def test_unrelated_commands_and_literal_payloads_are_not_claimed(message):
     assert commands.match_command(message) is None
@@ -110,3 +113,25 @@ def test_calculation_retires_pending_device_confirmation(monkeypatch, tmp_path):
     result = asyncio.run(intent.try_system_action("calculate 2+2", "unavailable-provider"))
     assert result.success and result.message.startswith("4")
     assert not intent.is_awaiting_confirmation() and not effects
+
+
+def test_science_routes_show_badge_and_speak_the_exact_result_only_on_request(monkeypatch):
+    from interfaces.api.routes import chat, voice
+    from services.voice import options, speaker
+    spoken = []
+
+    def speak(text, **options):
+        spoken.append((text, options))
+
+    monkeypatch.setattr(chat, "_speak_in_background", speak)
+    monkeypatch.setattr(voice, "_speak_in_background", speak)
+    monkeypatch.setattr(options, "can_speak", lambda: True)
+    monkeypatch.setattr(speaker, "needs_confirmation", lambda score: False)
+    message = "Solve two x plus five equals eleven"
+    typed = asyncio.run(chat.chat(chat.ChatRequest(message=message)))
+    heard = asyncio.run(voice._reply(message, voice.VoiceRequest(speak=True)))
+    assert spoken == [(heard.computation["speech"], {"cache": False, "local_only": True})]
+    assert spoken[0][0].startswith("x equals three. Verified.")
+    assert typed.computation == heard.computation
+    assert typed.computation["verification"]["status"] == "verified"
+    assert typed.computation["latex"] and "Verified." in typed.response

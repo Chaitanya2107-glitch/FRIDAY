@@ -91,11 +91,28 @@ def test_speed_steps_are_kept_and_capped():
 
 
 def test_other_speeds_are_other_cached_audio():
-    tts._remember("Muted.", b"normal")
+    import numpy as np
+
+    tone = (1., 1.)
+    normal = ("voice", 0, tone, "Muted.")
+    tts._remember(normal, [(np.full(160, .125, dtype=np.float32), 16000)])
     tts.set_rate(30)
-    assert tts._cached("Muted.") is None
+    assert tts._cached(("voice", tts.rate, tone, "Muted.")) is None
     tts.set_rate(0)
-    assert tts._cached("Muted.") == b"normal"
+    assert tts._cached(normal)[0][1] == 16000
+
+
+def test_voice_mute_and_profile_deletion_use_the_typed_router():
+    from services.settings_store import save
+    from services.voice import options, speaker
+
+    save(speaker.profile_path(), [.1] * 192)
+    assert asyncio.run(intent.try_system_action("mute voice", "local")).success
+    assert options.load()["muted"]
+    assert asyncio.run(intent.try_system_action("unmute voice", "local")).success
+    assert not options.load()["muted"]
+    assert asyncio.run(intent.try_system_action("delete my voice profile", "local")).success
+    assert not speaker.profile_path().exists()
 
 
 def test_wake_stats_count_mistakes():

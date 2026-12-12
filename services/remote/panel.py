@@ -10,12 +10,18 @@ def plugin_state(name, path):
     return manager.route(name, path, {})
 
 
+def _deadline_view(rows):
+    return [{key: value for key, value in row.items() if not key.startswith('odds_') and key != 'completed_at'}
+            for row in rows]
+
+
 def schedule(service, device, args):
     from services.college import overview, work
     now = datetime.now()
     return dict(today=overview.class_status(now)['today'],
                 tomorrow=overview.class_status(now + timedelta(days=1))['today'],
-                assignments=work.snapshot('deadlines')['items'], exams=work.snapshot('exams')['items'])
+                assignments=_deadline_view(work.snapshot('deadlines')['items']),
+                exams=_deadline_view(work.snapshot('exams')['items']))
 
 
 def status(service, device, args):
@@ -56,8 +62,8 @@ def status(service, device, args):
         return {key: value[key] for key in ('state', 'reason', 'confidence', 'since', 'data_available')}
     read('presence', presence)
     read('next_class', lambda: overview.class_status(now)['next_class'])
-    read('due_today', lambda: [r for r in overview.overview(now)['due_soon']
-                              if r['due'][:10] == now.date().isoformat()])
+    read('due_today', lambda: _deadline_view(r for r in overview.overview(now)['due_soon']
+                                            if r['due'][:10] == now.date().isoformat()))
     return result
 
 

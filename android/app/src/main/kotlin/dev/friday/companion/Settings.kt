@@ -7,6 +7,9 @@ import java.security.SecureRandom
 
 class Settings(context: Context) : SharingPolicy {
     private val prefs = context.getSharedPreferences("private", Context.MODE_PRIVATE)
+    var spokenVoiceReplies: Boolean
+        get() = prefs.getBoolean("spokenVoiceReplies", false)
+        set(value) { check(prefs.edit().putBoolean("spokenVoiceReplies", value).commit()) }
     var phoneModes: Boolean
         get() = prefs.getBoolean("phoneModes", false)
         set(value) { check(prefs.edit().putBoolean("phoneModes", value).commit()) }
@@ -53,6 +56,9 @@ class Settings(context: Context) : SharingPolicy {
     var homeHash: String
         get() = prefs.getString("homeHash", "")!!
         set(value) { check(prefs.edit().putString("homeHash", value).commit()) }
+    var laptopBluetooth: String
+        get() = prefs.getString("laptopBluetooth", "")!!
+        set(value) { check(prefs.edit().putString("laptopBluetooth", value).commit()) }
     val salt: String get() = prefs.getString("salt", null) ?: Protocol.b64(ByteArray(32).also { SecureRandom().nextBytes(it) }).also { check(prefs.edit().putString("salt", it).commit()) }
     var places: JsonArray
         get() = Json.parseToJsonElement(prefs.getString("places", "[]")!!).jsonArray

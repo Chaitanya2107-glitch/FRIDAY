@@ -4,6 +4,8 @@ import { element as el } from './state';
 import { replyDuration, type CapsuleReply } from './reply-state';
 import { pluginCard } from './plugin-card';
 import { searchCardBody } from './search-card';
+import { readComputation } from './conversation';
+import { calculationBody } from './computation-card';
 import type { CommandResult, FridayState, Mode, PillSnippet } from './types';
 
 /** Live replies share the resting capsule; history stays in the FRIDAY tab. */
@@ -11,6 +13,7 @@ export class ReplySurface {
   readonly node = el('div', 'capsule-reply');
   private content = el('div', 'capsule-reply-content');
   private title = el('strong', 'capsule-reply-title');
+  private computation = el('div', 'computation-card');
   private text = el('p', 'capsule-reply-text');
   private actions = el('div', 'capsule-reply-actions');
   private pending = el('small', 'capsule-reply-pending', 'Type or speak your answer.');
@@ -30,7 +33,7 @@ export class ReplySurface {
     pluginAction: (owner: string, id: string, payload: Record<string, unknown>) => Promise<CommandResult>;
     pluginGet: (path: string) => Promise<Record<string, unknown>>;
   }) {
-    this.content.append(this.title, this.text, this.pending, this.actions);
+    this.content.append(this.title, this.computation, this.text, this.pending, this.actions);
     this.text.setAttribute('role', 'status'); this.text.setAttribute('aria-live', 'polite');
     this.text.tabIndex = 0;
     const close = el('button', 'capsule-reply-dismiss'); close.append(icon('close'));
@@ -72,16 +75,17 @@ export class ReplySurface {
   }
 
   pluginEvent(event: Record<string, unknown>) {
-    if (!['smart_clipboard', 'semantic_search', 'scenes'].includes(String(event.plugin_id))) return false;
+    if (!['smart_clipboard', 'semantic_search', 'scenes', 'study'].includes(String(event.plugin_id))) return false;
     const card = pluginCard(event);
     if (!card || this.host.mode() === 'expanded') return false;
-    const reply: CapsuleReply = { text: card.text, title: card.title, kind: 'reminder', pluginId: card.owner,
-      private: card.owner === 'semantic_search' || card.owner === 'scenes',
+    const protocol = card.protocolComplete;
+    const reply: CapsuleReply = { text: card.text, title: card.title, kind: 'reminder', pluginId: protocol ? 'protocol' : card.owner,
+      private: card.owner === 'semantic_search' || card.owner === 'scenes' || card.owner === 'study',
       awaiting: card.owner === 'scenes' && card.actions.length > 0,
-      ttlMs: card.ttlMs, swatch: card.swatch,
+      ttlMs: card.ttlMs, swatch: card.swatch, computation: card.computation,
       pluginActions: card.actions.map(action => ({ label: action.label,
         run: () => this.host.pluginAction(card.owner, action.id, action.payload) })) };
-    this.offer(reply, true);
+    this.offer(reply, !protocol);
     if (card.owner === 'semantic_search') {
       const generation = ++this.searchGeneration;
       void searchCardBody(card.owner, event.payload as Record<string, unknown>, path => this.host.pluginGet(path)).then(text => {
@@ -93,12 +97,20 @@ export class ReplySurface {
   }
 
   result(reply: CommandResult) {
+    const current = this.queue[0];
+    if (current?.pluginId === 'study' && (reply.model === 'study' || reply.private) && reply.text.includes(current.text)) {
+      this.reveal(); return;
+    }
+    if (current?.pluginId === 'smart_clipboard' && current.computation && (reply.model === 'smart_clipboard' || reply.private) &&
+      /(?:^|\nFRIDAY: )(Clipboard action completed|See the clipboard card|Lab mode opened)\b/.test(reply.text)) {
+      this.reveal(); return;
+    }
     if (reply.awaiting_reply && this.queue.some(item => item.pluginId === 'scenes' && item.awaiting)) {
       this.reveal(); return; // Keep the visible Yes/No card ahead of its duplicate chat text.
     }
     this.queue = this.queue.filter(item => !item.awaiting);
     this.offer({ text: reply.text, kind: reply.awaiting_reply ? 'question' : reply.automation_job || reply.action_success === true ? 'work' : 'reply',
-      private: reply.private, bad: !reply.ok, awaiting: reply.awaiting_reply }, true);
+      private: reply.private, bad: !reply.ok, awaiting: reply.awaiting_reply, computation: reply.computation }, true);
   }
 
   event(event: FridayState['events'][number]) {
@@ -109,7 +121,8 @@ export class ReplySurface {
     if (!['response', 'question', 'notification', 'work'].includes(event.kind)) return;
     this.offer({ text: event.text, title: event.title,
       kind: event.kind === 'notification' ? 'reminder' : event.kind === 'question' ? 'question' : event.kind === 'work' ? 'work' : 'reply',
-      awaiting: event.kind === 'question' || event.awaiting_reply, buttons: event.buttons }, event.kind !== 'notification' && !this.queue.some(reply => reply.pending));
+      awaiting: event.kind === 'question' || event.awaiting_reply, buttons: event.buttons,
+      computation: readComputation(event.computation) }, event.kind !== 'notification' && !this.queue.some(reply => reply.pending));
   }
 
   snippet(reminder: PillSnippet | null) {
@@ -165,6 +178,7 @@ export class ReplySurface {
     this.title.textContent = reply ? reply.pending ? 'FRIDAY is working' : reply.private ? 'Private reply' : reply.kind === 'reminder' ? reply.title || 'Reminder'
       : reply.kind === 'work' ? 'Work result' : reply.awaiting ? 'FRIDAY needs your reply' : 'FRIDAY' : '';
     this.text.textContent = reply?.text ?? ''; this.text.scrollTop = 0;
+    calculationBody(this.computation, reply?.computation);
     this.pending.hidden = !reply?.awaiting;
     this.node.classList.toggle('bad', !!reply?.bad);
     this.surface.classList.toggle('reply-long', !!reply && replyDuration(reply) !== 5000);

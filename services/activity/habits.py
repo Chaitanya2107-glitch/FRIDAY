@@ -119,6 +119,15 @@ def _example(line: dict) -> None:
             f.write(json.dumps(line) + "\n")
     except OSError as e:
         logger.warning(f"Couldn't save a habit example: {e}")
+    if line.get('answer') in ('do', 'ignored'):
+        from core.alive_events import EventName, SuggestionFeedback
+        from services.event_bus import event_bus
+        import sqlite3
+
+        try:
+            event_bus.publish(EventName.SUGGESTION_FEEDBACK, SuggestionFeedback(line['answer'] == 'do'))
+        except (OSError, sqlite3.Error) as error:
+            logger.debug('Local habit feedback unavailable (%s)', type(error).__name__)
 
 
 def confidence(habit: Habit, record: dict) -> float:
@@ -313,8 +322,14 @@ def next_suggestion(log, now: datetime, ctx: Context | None = None) -> Suggestio
 
 # ── Answers ───────────────────────────────────────────────────────────────────
 
-def answer(about: dict, reply: str, now: datetime | None = None) -> str:
+def answer(about: dict, reply: str, now: datetime | None = None, *, local=True) -> str:
     """A button on a habit suggestion (buttons.py): "do", "later" or "never". Runs in a worker thread."""
+    from services.mind.emotion import note_suggestion
+
+    def residue_outcome(outcome):
+        if local:
+            note_suggestion(about['id'], outcome)
+
     now = now or datetime.now()
     state, key = load_state(), about["habit"]
     state.setdefault("pending", {}).pop(about["id"], None)
@@ -323,6 +338,7 @@ def answer(about: dict, reply: str, now: datetime | None = None) -> str:
     if reply == "never":
         record["muted"] = True
         _save_state(state)
+        residue_outcome('declined')
         return "Okay, I won't suggest that again."
     if reply == "later":
         record["declined"] += 1
@@ -331,17 +347,29 @@ def answer(about: dict, reply: str, now: datetime | None = None) -> str:
         if paused:
             record.update(later_streak=0, paused_until=(now + timedelta(days=PAUSE_DAYS)).timestamp())
         _save_state(state)
+        residue_outcome('declined')
         return f"Okay — I'll leave that one for {PAUSE_DAYS} days." if paused else "Okay, not now."
     record["accepted"] += 1
     record["later_streak"] = 0
     _save_state(state)
-    return _do(key, about)
+    residue_outcome('responding')
+    try:
+        text, success = _do(key, about)
+    except Exception:
+        residue_outcome('failed')
+        raise
+    residue_outcome('accepted' if success else 'failed')
+    if local and success:
+        from services.mind.bond import note_help
+
+        note_help()
+    return text
 
 
-def _do(key: str, about: dict) -> str:
+def _do(key: str, about: dict) -> tuple[str, bool]:
     kind, _, rest = key.partition(":")
     if kind == "routine":
-        return save_routine(rest.split("+"), about.get("minute"))
+        return save_routine(rest.split("+"), about.get("minute")), True
     thing = rest.rsplit(":", 1)[0] if kind == "time" else rest.split(">", 1)[1]
     what, name = thing.split(":", 1)
     if what == "project":
@@ -349,10 +377,12 @@ def _do(key: str, about: dict) -> str:
         from services.automation import intent
 
         resumed = asyncio.run_coroutine_threadsafe(intent._resume_project(name, config.ACTIVE_PROVIDER), about["loop"])
-        return resumed.result(timeout=120).message
+        result = resumed.result(timeout=120)
+        return result.message, result.success
     from services.automation.system_control import system
 
-    return system.open_url(f"https://{name}") if what == "site" else system.open_app(APP_OPEN_AS.get(name, name))
+    text = system.open_url(f"https://{name}") if what == "site" else system.open_app(APP_OPEN_AS.get(name, name))
+    return text, True
 
 
 def save_routine(apps: list[str], minute: int | None = None) -> str:

@@ -1,0 +1,20 @@
+{
+  "_comments": {
+    "gaze": "Maximum eye travel in CSS pixels, how far away the pointer saturates the gaze, and the easing lag.",
+    "geometry_settle_ms": "Wait for Island layout to settle before sending the new gaze anchor.",
+    "blink": "Random intervals, plus the interval and blink-duration multiplier when tired.",
+    "bright_bounce_pixels": "Extra lift for the occasional bright idle bounce.",
+    "variant_size": "Amplitude multiplier for the three non-repeating pose variants.",
+    "duration_ms": "Time for each one-shot pose and the demo gaze return.",
+    "distances": "Pose offsets in CSS pixels, degrees, or scale factors."
+  },
+  "gaze": {"pixels": 2.6, "radius_pixels": 240, "lag_ms": 110},
+  "geometry_settle_ms": 240,
+  "blink": {"min_ms": 3000, "max_ms": 6000, "duration_ms": 140,
+             "tired_interval_multiplier": 1.65, "tired_duration_multiplier": 1.45},
+  "bright_bounce_pixels": 3.2,
+  "variant_size": [0.78, 1, 1.12],
+  "duration_ms": {"perk": 720, "strain": 740, "wake": 1120, "tilt": 880, "demo_gaze": 1200},
+  "distances": {"nap_y": 1.8, "nap_scale": 0.94, "droop_y": 2.6, "droop_tilt": 2.5,
+                "perk_y": 4.5, "strain_x": 1.45, "wake_scale": 0.12, "tilt_degrees": 6.2}
+}

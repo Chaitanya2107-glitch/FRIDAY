@@ -26,6 +26,15 @@ def service():
     return manager, manager.get_service('briefings') if manager else None
 
 
+def next_due(now):
+    manager, briefings = service()
+    if briefings and callable(getattr(briefings, 'next_due', None)):
+        row = manager.invoke(briefings.api, briefings.next_due, now)
+        if isinstance(row, dict) and 'due' in row:
+            return row
+    return None
+
+
 def owns(text):
     _, briefings = service()
     text = normalize_command(text)

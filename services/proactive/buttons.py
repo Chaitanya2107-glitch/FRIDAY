@@ -73,7 +73,7 @@ def offer(kind: str, **about) -> list[tuple[str, str]]:
     return [(label, f"{PROTOCOL}://{kind}?token={token}&answer={answer}") for label, answer in BUTTONS[kind]]
 
 
-def respond(token: str, answer: str) -> str:
+def respond(token: str, answer: str, *, local=True) -> str:
     """A button was clicked. Raises FridayError for an unknown/expired token or an answer that notification hasn't."""
     about = _offers.get(token)
     if about is None or time.time() - about["at"] > TOKEN_HOURS * 3600:
@@ -142,7 +142,7 @@ def respond(token: str, answer: str) -> str:
 
     from services.activity import habits  # habit, habit_project, habit_routine
     try:
-        return habits.answer(about, answer)
+        return habits.answer(about, answer, local=local)
     except FridayError:
         raise
     except Exception as e:  # opening / resuming / saving failed: say so on the button's reply

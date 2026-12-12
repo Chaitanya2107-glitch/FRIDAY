@@ -58,7 +58,7 @@ fn root_valid(path: &Path) -> bool {
             })
             .is_file()
 }
-fn backend_root(configured: &str) -> Result<PathBuf, String> {
+pub(crate) fn backend_root(configured: &str) -> Result<PathBuf, String> {
     if !configured.is_empty() {
         let path = PathBuf::from(configured);
         return if root_valid(&path) {

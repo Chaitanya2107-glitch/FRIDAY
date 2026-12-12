@@ -60,11 +60,16 @@ class SharingService : Service() {
                     stopSelf(); break
                 }
                 val configuration = repository.settings.enabledSignals().filter { repository.collecting(it) }.sorted().joinToString() + repository.settings.places.toString()
-                if (configuration != previousConfiguration) { advanced.configure(); previousConfiguration = configuration }
+                if (configuration != previousConfiguration) {
+                    collector.usage.reset(); advanced.configure(); previousConfiguration = configuration
+                }
                 runCatching { collector.tick() }.onFailure { repository.message = "A signal permission is unavailable; check Sharing controls." }
+                SignalListener.sampleCounts()
                 val now = System.currentTimeMillis()
                 if (now - healthAt >= 300000) { advanced.health(background = true); healthAt = now }
-                if (now - syncAt >= 300000) { repository.synchronize(); syncAt = now }
+                val liveContext = listOf("app_category", "wifi_proximity", "bluetooth_proximity", "notification_counts")
+                    .any { repository.collecting(it) }
+                if (liveContext || now - syncAt >= 300000) { repository.synchronize(); syncAt = now }
                 getSystemService(NotificationManager::class.java).notify(41, notification())
                 delay(15000)
             }

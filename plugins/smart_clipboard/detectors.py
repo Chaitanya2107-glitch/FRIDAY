@@ -1,5 +1,6 @@
 """Rule-based offline detectors and transformations; no automatic external I/O."""
 import colorsys
+from dataclasses import replace
 from datetime import datetime, timezone
 import json
 import math
@@ -145,8 +146,8 @@ def open_path(text, containing=False):
 def populate(registry, api):
     maths, units, dictionary = MathActions(api), Units(), Dictionary()
     registry.register('math', lambda t: math_score(t, maths.symbolic()),
-                      [Action('evaluate', 'Evaluate', maths.run), Action('solve', 'Solve', maths.run)], maths.preview)
-    registry.register('units', units.detect, [Action('convert', 'Convert', units.convert)], units.convert)
+                      [Action('evaluate', 'Evaluate', maths.calculate), Action('solve', 'Solve with steps', maths.calculate)], maths.preview)
+    registry.register('units', units.detect, [Action('convert', 'Convert', units.calculate)], units.convert)
     registry.register('url', lambda t: .99 if url(t) else 0,
                       [Action('open', 'Open', open_url), Action('clean', 'Copy clean link', clean_url)],
                       lambda t: 'Web link · Open or copy without tracking parameters.')
@@ -165,14 +166,63 @@ def populate(registry, api):
                       [Action('search', 'Search online', search_word)],
                       lambda t: 'Offline definition available.' if dictionary.wordnet else 'No offline dictionary · Search online on request.')
     if installed('periodictable'):
-        import periodictable
-        def formula(t):
-            if len(t) > 80 or not re.fullmatch(r'(?:[A-Z][a-z]?\d{0,3}){2,20}', t):
-                raise ValueError('Not a chemical formula.')
-            mass = periodictable.formula(t).mass
-            if not math.isfinite(mass) or mass <= 0:
-                raise ValueError('Invalid molar mass.')
-            return f'{mass:.6g} g/mol'
-        registry.register('chem_formula', lambda t: .96 if valid(formula, t) else 0,
-                          [Action('mass', 'Molar mass', formula)], formula)
+        registry.register('chem_formula', lambda t: .96 if valid(compound, t) else 0,
+                          [Action('mass', 'Molar mass', lambda t: science('chemistry molar mass ' + compound(t))),
+                           Action('balance', 'Balance', balance)], lambda _: 'Chemical formula · Molar mass or balance a reaction.')
+        registry.register('chem_reaction', lambda t: .985 if valid(reaction, t) else 0,
+                          [Action('balance', 'Balance', balance)], lambda _: 'Chemical equation · Balance the reaction.')
+    from services.study.lab import clipboard_table
+    registry.register('lab_table', clipboard_table, [Action('lab', 'Lab mode', lab_calculation)],
+                      lambda _: 'Numeric readings · Open in Lab mode.')
     registry.register('long_text', lambda t: .81 if len(t) > 300 else 0, [], counts)
+
+
+def science(command):
+    from services.computation.engine import calculate
+
+    return calculate(command, science=True)
+
+
+def compound(text):
+    from services.computation.chemistry import formula
+
+    text = text.strip()
+    if not re.fullmatch(r'[A-Z][A-Za-z0-9₀-₉()\[\]·]{0,79}', text) or text in {'I', 'As', 'At', 'Be', 'He', 'In', 'No', 'Am'}:
+        raise ValueError('Use a neutral chemical formula.')
+    formula(text)
+    return text
+
+
+def reaction(text):
+    from services.computation.chemistry import formula
+
+    text = text.strip().replace('→', '->').replace('⇌', '->').replace('=', '->')
+    if len(text) > 320 or text.count('->') != 1:
+        raise ValueError('Use reactants and products with one arrow.')
+    terms = re.split(r'->|\+', text)
+    if not 2 <= len(terms) <= 12:
+        raise ValueError('Use at most twelve chemical species.')
+    for term in terms:
+        formula(re.sub(r'^\d+\s*', '', term.strip()))
+    return text
+
+
+def balance(text):
+    from services.computation.engine import EngineResult, Verification
+
+    if valid(reaction, text):
+        return science('chemistry balance ' + reaction(text))
+    return EngineResult(False, 'chemistry', 'Balancing needs a complete reaction. Copy reactants and products with an arrow, or say “chemistry balance H2 + O2 -> H2O”.',
+                        clarification=True, verification=Verification('unverified', 'Reactants and products are needed to check atom conservation.'))
+
+
+def lab_calculation(text):
+    from services.study.lab import table
+
+    readings = table(text)['y']
+    sample = readings[:24]
+    result = science('stats [' + ','.join(map(str, sample)) + '] sample')
+    if result.success and result.verification and result.verification.status == 'verified':
+        label = 'y readings' if len(sample) == len(readings) else f'first {len(sample)} of {len(readings)} y readings'
+        return replace(result, value=f'Lab mode · Verified summary of {label}\n{result.value}')
+    return result

@@ -58,10 +58,12 @@ def test_message_is_sent_through_real_router_without_ai(delivery, monkeypatch, i
         monkeypatch.setattr(route, name, forbidden)
     if interface == "chat":
         result = asyncio.run(chat.chat(chat.ChatRequest(message=phrase)))
+        assert result.action_success is True
+        assert sent == [(42, payload)]
     else:
         result = asyncio.run(voice._reply(phrase, voice.VoiceRequest(speak=False)))
-    assert result.action_success is True
-    assert sent == [(42, payload)]
+        assert result.action_success is False and not sent
+        assert "Type the message" in result.response
     assert not uploaded
 
 

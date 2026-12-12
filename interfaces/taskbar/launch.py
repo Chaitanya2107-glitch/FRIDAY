@@ -9,6 +9,9 @@ if str(ROOT) not in sys.path:
 
 
 def main() -> None:
+    from services.source_guard import install
+
+    install()
     from interfaces.taskbar.windows import prepare_process
     prepare_process()
     from interfaces.tray.app import main as run_desktop

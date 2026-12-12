@@ -1,0 +1,73 @@
+# Seconds. Fast reactions pass in minutes, and the day leaves a slower trace.
+fast_tau: 420
+slow_tau: 10800
+tick_seconds: 10
+# Publish after a stable change, at most once per interval. Small axis drift stays local.
+debounce_seconds: 4
+publish_interval: 6
+publish_distance: 0.08
+# A daily line is optional and still needs the shared moments policy.
+mood_lines: false
+line_distance: 0.38
+line_urgency: 0.15
+decision_history_days: 14
+
+# Three entries everywhere, in valence, arousal, social energy order.
+baseline: [0.13, -0.10, 0.10]
+personality_traits: [warmth, sass, verbosity]
+personality_weights: [0.30, 0.34, 0.45]
+fast_mix: 0.85
+# Local clock arousal cycle, with a high point in the early afternoon.
+energy_peak_hour: 14
+clock_weights: [0.03, 0.24, 0.04]
+# Normalize day totals before weighting them. Compare first activity with a local median.
+activity_history_days: 14
+minimum_activity_days: 3
+quiet_after_seconds: 3600
+# Freshness for local briefing weather. World State supplies fresh weather and a small offline night adjustment.
+weather_ttl_seconds: 7200
+weather_scores: {0: 1, 1: 0.8, 2: 0.5, 3: 0, 45: -0.2, 48: -0.2, 51: -0.2, 53: -0.3, 55: -0.4, 61: -0.35, 63: -0.5, 65: -0.7, 95: -0.8}
+day_inputs:
+  interactions: {scale: 6, weights: [0.11, 0.04, 0.20]}
+  accepted: {scale: 3, weights: [0.23, 0.10, 0.06]}
+  ignored: {scale: 4, weights: [-0.07, -0.03, -0.07]}
+  completed: {scale: 4, weights: [0.34, 0.10, 0.03]}
+  overdue: {scale: 3, weights: [-0.27, 0.14, -0.03]}
+  first_activity_delta_minutes: {scale: 120, weights: [-0.04, -0.18, 0]}
+  quiet_seconds: {scale: 14400, weights: [-0.14, -0.12, -0.65]}
+  weather: {scale: 1, weights: [0.11, 0.04, 0]}
+
+# Named impulses. Optional tau overrides the fast time constant for this event.
+events:
+  task_finished: {delta: [0.40, 0.25, 0.09], tau: 720}
+  exam_close: {delta: [-0.10, 0.43, -0.08]}
+  praise: {delta: [0.47, 0.24, 0.31], tau: 600}
+  correction: {delta: [-0.27, 0.10, -0.12]}
+  late_night: {delta: [-0.12, -0.57, -0.14]}
+  low_battery: {delta: [-0.24, -0.43, -0.11]}
+  long_absence: {delta: [0.20, 0.08, 0.26]}
+  owner_stressed: {delta: [-0.10, -0.27, -0.08]}
+
+# Nearest centroid in three-axis space. Intensity is the normalized vector length.
+centroids:
+  content: [0.13, -0.10, 0.10]
+  bright: [0.52, 0.33, 0.37]
+  smug: [0.60, -0.05, 0.18]
+  restless: [-0.04, 0.47, -0.10]
+  lonely: [-0.18, -0.25, -0.45]
+  low_battery: [-0.08, -0.62, -0.11]
+  grumpy: [-0.47, 0.13, -0.20]
+  playful: [0.43, 0.47, 0.65]
+
+# Voice pace and chattiness are multipliers. Glow brightness is 0–1, pulse is seconds.
+# Amber is the default Mochi tint. An empty or omitted line is never proposed.
+voice_styles: {neutral: 1, warm: 1.025, gentle: 0.975, clear: 1}
+behaviour:
+  content: {chattiness: 1, humour_probability: 0.45, voice_style: neutral, voice_pace: 1, earcon: amber, idle_set: idle, glow_color: '#FFB347', brightness: 0.40, pulse_seconds: 5}
+  bright: {chattiness: 1.17, humour_probability: 0.59, voice_style: warm, voice_pace: 1.06, earcon: sunrise, idle_set: happy, glow_color: '#FFC36A', brightness: 0.83, pulse_seconds: 3.2, line: 'Mochi is using a brighter idle animation.'}
+  smug: {chattiness: 0.99, humour_probability: 0.54, voice_style: warm, voice_pace: 0.98, earcon: amber, idle_set: curious, glow_color: '#FFB347', brightness: 0.62, pulse_seconds: 4.5}
+  restless: {chattiness: 0.84, humour_probability: 0.30, voice_style: clear, voice_pace: 1.04, earcon: alert, idle_set: alert, glow_color: '#FFAA50', brightness: 0.69, pulse_seconds: 2.6}
+  lonely: {chattiness: 0.75, humour_probability: 0.24, voice_style: gentle, voice_pace: 0.93, earcon: soft, idle_set: dozing, glow_color: '#E8A16B', brightness: 0.28, pulse_seconds: 7}
+  low_battery: {chattiness: 0.67, humour_probability: 0.19, voice_style: gentle, voice_pace: 0.91, earcon: soft, idle_set: sleepy, glow_color: '#F3A763', brightness: 0.26, pulse_seconds: 8, line: 'Mochi has switched to a softer glow.'}
+  grumpy: {chattiness: 0.72, humour_probability: 0.22, voice_style: clear, voice_pace: 0.98, earcon: amber, idle_set: focused, glow_color: '#E99555', brightness: 0.35, pulse_seconds: 5.5}
+  playful: {chattiness: 1.25, humour_probability: 0.67, voice_style: warm, voice_pace: 1.08, earcon: sunrise, idle_set: celebrating, glow_color: '#FFD082', brightness: 0.94, pulse_seconds: 2.8, line: 'Mochi is trying a little sparkle.'}

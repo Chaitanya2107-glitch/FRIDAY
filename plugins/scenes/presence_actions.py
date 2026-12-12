@@ -15,8 +15,12 @@ class RuleActions:
         self.engine = engine
 
     def binding(self, definition):
-        return {row['name']: self.engine.catalog.get(row['name'])['hash']
-                for row in definition['actions'] if row['type'] == 'start_scene'}
+        bindings = {row['name']: self.engine.catalog.get(row['name'])['hash']
+                    for row in definition['actions'] if row['type'] == 'start_scene'}
+        for row in definition['actions']:
+            if row['type'] == 'run_protocol':
+                bindings['protocol:' + row['name']] = self.engine.protocols.binding(row['name'])
+        return bindings
 
     def preview(self, definition):
         from services.presence.rules import preview
@@ -24,12 +28,16 @@ class RuleActions:
         for row in definition['actions']:
             if row['type'] == 'start_scene':
                 text += '\n\n' + self.engine.preview(self.engine.catalog.get(row['name']))
+            elif row['type'] == 'run_protocol':
+                text += '\n\n' + self.engine.protocols.preview(self.engine.protocols.get(row['name']))
         if len(text) > 3800:
             raise ValueError('The full rule preview is too long. Split it into smaller rules.')
         return text
 
     def risky(self, definition):
         for row in definition['actions']:
+            if row['type'] == 'run_protocol':
+                return self.engine.protocols.risky(row['name'])
             if row['type'] == 'phone_mode':
                 return True  # Phone interruption policy always requires a fresh owner Yes.
             if row['type'] == 'start_scene':

@@ -2,6 +2,8 @@ package dev.friday.companion
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -27,7 +29,7 @@ class Transfers(private val context: Context, private val repo: Repository) {
         folder.listFiles()?.filter { it.isFile && it.name !in names && it.lastModified() < now - 86400000 }?.forEach { it.delete() }
         keep
     }
-    fun stage(uri: Uri) {
+    fun stage(uri: Uri, ocr: Boolean = false) {
         check(repo.settings.paired && !repo.settings.forgetting())
         require(uri.scheme == "content") { "Share a file using Android's content picker" }
         var name = "shared-file"; var declaredSize = -1L
@@ -40,12 +42,29 @@ class Transfers(private val context: Context, private val repo: Repository) {
             }
         }
         TransferRules.name(name)
+        if (ocr) name = name.substringBeforeLast('.').take(140) + ".jpg"
         require(declaredSize <= TransferRules.MAX_SIZE) { "Maximum file size is 100 MB" }
         synchronized(lock) { require(rows().size < 2) { "Send or remove the two waiting files first" } }
         val local = UUID.randomUUID().toString(); val target = File(folder, local)
         val digest = MessageDigest.getInstance("SHA-256"); var size = 0L
         try {
-            context.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { output ->
+            if (ocr) {
+                val photo = ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+                    val longest = maxOf(info.size.width, info.size.height)
+                    require(info.size.width.toLong() * info.size.height <= 65_000_000) { "Share a smaller photo" }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    if (longest > 1800) decoder.setTargetSize(maxOf(1, info.size.width * 1800 / longest),
+                        maxOf(1, info.size.height * 1800 / longest))
+                }
+                try { target.outputStream().use { check(photo.compress(Bitmap.CompressFormat.JPEG, 88, it)) } }
+                finally { photo.recycle() }
+                size = target.length()
+                require(size in 1..(16L * 1024 * 1024)) { "Share a smaller photo" }
+                target.inputStream().use { input ->
+                    val bytes = ByteArray(32768)
+                    while (true) { val count = input.read(bytes); if (count < 0) break; digest.update(bytes, 0, count) }
+                }
+            } else context.contentResolver.openInputStream(uri)!!.use { input -> target.outputStream().use { output ->
                 val bytes = ByteArray(32768)
                 while (true) {
                     val count = input.read(bytes); if (count < 0) break
@@ -60,6 +79,7 @@ class Transfers(private val context: Context, private val repo: Repository) {
                     put("local", local); put("name", name); put("size", size); put("sha256", Protocol.hex(digest.digest()))
                     put("expires_at", System.currentTimeMillis() / 1000.0 + 86400)
                     put("id", ""); put("offset", 0)
+                    if (ocr) put("ocr", true)
                 })
             }
             SharingService.scheduleSync(context)
@@ -96,9 +116,11 @@ class Transfers(private val context: Context, private val repo: Repository) {
             }
             try {
                 check(!repo.settings.forgetting())
+                val ocr = row["ocr"]?.jsonPrimitive?.booleanOrNull == true
                 if (row.getValue("id").jsonPrimitive.content.isEmpty()) {
                     val reply = repo.client().json("POST", "phone/file/begin", buildJsonObject {
                         put("name", row.getValue("name")); put("size", row.getValue("size")); put("sha256", row.getValue("sha256"))
+                        if (ocr) put("ocr", true)
                     }).body
                     persist(mapOf("id" to reply.getValue("id"), "offset" to (reply["offset"] ?: JsonPrimitive(0))))
                 }
@@ -121,7 +143,12 @@ class Transfers(private val context: Context, private val repo: Repository) {
                 }
                 val reply = repo.client().json("POST", "phone/file/finish", buildJsonObject { put("id", id) }).body
                 require(reply.getValue("sha256") == row.getValue("sha256"))
-                remove(local); repo.message = "File received in laptop quarantine. It was not opened."
+                if (ocr) {
+                    check(!repo.settings.forgetting())
+                    repo.client().json("POST", "phone/ocr/scan", buildJsonObject { put("id", id) })
+                }
+                remove(local); repo.message = if (ocr) "Photo scanned. Review the transcription in the inbox."
+                    else "File received in laptop quarantine. It was not opened."
             } catch (_: Exception) { repo.message = "File waiting on this phone. Reconnect to continue before its 24-hour expiry."; return }
         }
     }

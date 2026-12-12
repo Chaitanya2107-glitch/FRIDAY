@@ -66,6 +66,12 @@ class Briefings:
     def tomorrow_summary(self):
         return self.builder.tomorrow_summary()
 
+    def tomorrow_first_class(self):
+        return self.builder.tomorrow_first_class() or 'No first class is recorded for tomorrow.'
+
+    def next_due(self, now):
+        return self.builder.next_due(now)
+
     def _time(self, key, default):
         value = self.api.settings.get('briefings.' + key, default)
         try:
@@ -177,7 +183,7 @@ class Briefings:
             if sleep_offer:
                 actions += [action('sleep', 'Yes'), action('skip', 'Not now')]
             try:
-                self.api.publish('ui.card', dict(title='Morning brief' if kind == 'morning' else 'Night brief',
+                card = self.api.publish('ui.card', dict(title='Morning brief' if kind == 'morning' else 'Night brief',
                     body=text, actions=actions, ttl_s=600, card_id=offer['id'],
                     urgency='critical' if explicit else 'normal'))
             except Exception:
@@ -185,6 +191,10 @@ class Briefings:
                 raise
             budget.finish(speech_id, True)
             self.api.publish('briefing.ready', dict(kind=kind, text=text))
+            if kind == 'morning' and reason != 'snooze' and self.in_window() and not (card or {}).get('suppressed'):
+                from services.mind.dream import briefing_ready
+
+                briefing_ready(today)
             self.api.set_mood('waving' if kind == 'morning' else 'sleepy', duration_s=3 if kind == 'morning' else 5, priority=2)
             if self._speaks(kind):
                 def speak(stop):

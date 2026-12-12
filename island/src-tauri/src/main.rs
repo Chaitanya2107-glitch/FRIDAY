@@ -101,6 +101,19 @@ fn runtime_status(state: State<'_, AppState>) -> RuntimeStatus {
     state.runtime.lock().unwrap().clone()
 }
 
+#[derive(Serialize)]
+struct DeskPetOrigin { x: i32, y: i32, scale: f64 }
+
+#[tauri::command]
+fn desk_pet_origin(window: WebviewWindow) -> Result<DeskPetOrigin, String> {
+    if window.label() != "main" || !window.is_visible().map_err(|e| e.to_string())? {
+        return Err("Island is hidden".into());
+    }
+    let position = window.inner_position().map_err(|e| e.to_string())?;
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    Ok(DeskPetOrigin { x: position.x, y: position.y, scale })
+}
+
 #[tauri::command]
 fn set_mode(
     mode: Mode,
@@ -277,6 +290,7 @@ fn main() {
             get_config,
             save_config,
             runtime_status,
+            desk_pet_origin,
             hud::hud_apply,
             hud::hud_geometry,
             hud::hud_monitors,

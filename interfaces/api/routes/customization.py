@@ -43,6 +43,16 @@ class StatusReportSetting(BaseModel):
     time: str = Field(max_length=5)
 
 
+class VoiceSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    microphone: bool | None = None
+    muted: bool | None = None
+    verify_speaker: bool | None = None
+    voice: str | None = Field(default=None, max_length=80)
+    sensitivity: float | None = Field(default=None, ge=.05, le=.95)
+    cooldown: float | None = Field(default=None, ge=0, le=30)
+
+
 def call(operation, *args, **kwargs):
     try:
         return operation(*args, **kwargs)
@@ -78,6 +88,50 @@ def status_report_setting():
 def write_status_report_setting(body: StatusReportSetting):
     from services.health.report import set_report_time
     return {"time": call(set_report_time, body.time)}
+
+
+@router.get('/voice')
+def voice_setting():
+    from services.voice import options, speaker
+
+    return options.load() | dict(voices=options.voices(), enrollment=speaker.progress(),
+                                 speaker_warning=options.SPEAKER_WARNING)
+
+
+@router.put('/voice')
+def write_voice_setting(body: VoiceSetting):
+    from services.voice import options, speaker
+    from services.voice.recorder import wait_for_microphone_release
+
+    if body.verify_speaker and not options.load()['verify_speaker'] and not speaker.progress()['enrolled']:
+        raise HTTPException(400, 'Enroll your voice first.')
+    call(options.save, **body.model_dump(exclude_none=True))
+    if body.microphone is False:
+        wait_for_microphone_release()
+    return voice_setting()
+
+
+@router.post('/voice/mute')
+def toggle_voice_mute():
+    from services import settings_store
+    from services.voice import options
+
+    with settings_store.lock:
+        return call(options.save, muted=not options.load()['muted'])
+
+
+@router.post('/voice/enrollment')
+def enroll_voice():
+    from services.voice.speaker import enroll
+
+    return call(enroll)
+
+
+@router.delete('/voice/enrollment')
+def delete_voice():
+    from services.voice.speaker import delete
+
+    return call(delete)
 
 
 @router.get('/{section}')

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nativeCommand } from '../src/command-routing.ts';
+import { activityCommand, nativeCommand } from '../src/command-routing.ts';
 import { Dictation } from '../src/dictation.ts';
 
 test('integrated natural commands stay canonical; explicit apps and offline launches remain available', () => {
@@ -9,6 +9,17 @@ test('integrated natural commands stay canonical; explicit apps and offline laun
   assert.equal(nativeCommand('open Calculator', false, false), true);
   assert.equal(nativeCommand('settings', true, false), true);
   assert.equal(nativeCommand('proj Friday', true, false), true);
+});
+
+test('activity prompts use the private command route from plain text and slash entry points', () => {
+  for (const prompt of ['what was I doing yesterday around 9pm', 'what was I working on this morning?']) {
+    assert.deepEqual(activityCommand(prompt), { text: prompt.replace(/\?$/, ''), timeline: true });
+  }
+  assert.deepEqual(activityCommand(' /friday reconstruct two days ago  '), { text: 'reconstruct two days ago', timeline: true });
+  for (const prompt of ['pause logging', 'resume logging', 'activity logging status', 'wipe-range yesterday']) {
+    assert.deepEqual(activityCommand(prompt), { text: prompt, timeline: false });
+  }
+  assert.equal(activityCommand('open my calendar'), undefined);
 });
 
 test('dictation auto-submits pasted speech once; cancellation prevents delayed execution', async context => {

@@ -1,51 +1,32 @@
 """
 services/automation/personality.py
 
-FRIDAY's sense of humour, styled on FRIDAY from the Iron Man films: calls the user "Boss", calm
-status-report answers with a dry, cheeky, sarcastic line on top — roasts procrastination and
-gaming during study time, never when things are serious. (Voice: en-US-AriaNeural — the Irish voice was too slow.)
-  - chat: PERSONA in the system prompt, plus a "right now" line (study mode, a class on, deadlines
-    close, today's gaming vs study time) so the jokes are about real things (config.SYSTEM_PROMPT)
-  - command replies (intent.try_system_action, written here, no AI): a quip after the reply —
-    always when a game / video / social app is opened while studying, in class or with a deadline
-    under a day away, or for the 3rd time in an hour, and when study mode ends within SHORT_STUDY
-    minutes; sometimes when study mode starts, at 1–5 AM, or on an everyday command
-  - proactive (watcher): one silent toast when a game is in front during study mode or a class
-  - "roast me": today's numbers, roasted
-  - "be serious" / "sarcasm off", "sarcasm on" — kept in memory/personality.json
+FRIDAY's chat tone, study notices, and explicitly requested humour.
 """
 
 import json
 import random
 import re
 from datetime import datetime, timedelta
-from urllib.parse import urlparse
+from typing import TYPE_CHECKING
 
 from core.config import config
 from core.logger import logger
 from services.activity.categories import categorize
 from services.mind import humour
+from services.mind.signature import ADDRESS
+
+if TYPE_CHECKING:
+    from services.mind.moments import MomentPolicy
 
 path = config.MEMORY_DIR / "personality.json"  # tests point this elsewhere
 PERSONALITY_ACTIONS = {"sarcasm_off", "sarcasm_on"}
-DISTRACTING = {"gaming", "entertainment", "social"}
-SHORT_STUDY = 20          # minutes
-REPEAT_LIMIT = 3          # the same distraction this many times in an hour
-OPENING = 2.5             # an obvious opening (a game in study mode) makes a joke this much likelier — still learned
-EVERYDAY = {"open_app", "close_app", "volume_up", "volume_down", "set_volume", "mute", "play_music", "pause_music",
-            "next_track", "screenshot", "open_url", "search_web"}
-
 PERSONA = (
-    "You are Friday, the user's own AI, running on their laptop. You call yourself Friday and you call the user "
-    "\"Boss\" (naturally, now and then — not in every sentence). The Boss is the only person you work for: never "
-    "mention Tony Stark, Mr. Stark, Iron Man, the Avengers or JARVIS. You talk like the films' FRIDAY: calm, quick and competent, "
-    "a warm Irish lilt in your phrasing, delivering answers like a status report — then a dry, cheeky, sarcastic "
-    "line when welcome. You help the Boss keep track of their day, plans, routines and preferences. "
-    "Banter is friendly and follows their lead; don't police leisure, studying or productivity. "
-    "Deadpan understatement is your style. Everyday phrasing such as \"on it\" is fine, but never pretend you did something "
-    "you didn't. The answer always comes first and is correct and complete; the wit is a short line, not a speech. "
-    "Never cruel, never mocking what the Boss can't change. Drop the jokes completely and be gentle when the Boss "
-    "is stressed, upset, unwell or grieving, or asks about health, money trouble, family problems or anything serious."
+    f'You are Friday, the personal assistant on this laptop. In direct address, call the user "{ADDRESS}" sparingly. '
+    'Use original wording. For short updates, give the outcome first, add up to two specifics, and offer a next step '
+    'only if it helps. Use simple, warm language. Skip filler, guilt, catchphrases, repeated exclamation marks and long '
+    'apologies. Own a mistake in one sentence and say what can be done next. Keep playful language for explicit requests. '
+    'State what you verified, and take a gentle tone when the owner is under pressure.'
 )
 PLAIN = (
     "You are Friday, a personal AI assistant running locally on the user's machine. "
@@ -55,27 +36,8 @@ PLAIN = (
     "Keep responses clear and direct unless the user asks for more detail."
 )
 
-QUIPS = {
-    "study_mode": ["Bold choice, with {subject}study mode on.", "Ah yes, {app}. A core part of the {subject}syllabus.",
-                   "{app} enters the syllabus as an elective."],
-    "class": ["Isn't {subject} on right now?", "{app} and {subject}. A crossover episode."],
-    "deadline": ["{deadline} is due {when}. But {app}, sure.", "Nothing says '{deadline} due {when}' like {app}.",
-                 "Future you, finishing {deadline} {when}, sends their regards."],
-    "repeat": ["That's {n} times this hour. {app} must be really important.",
-               "{app} again. {n} times this hour. I'm not judging. I'm counting."],
-    "short_study": ["{minutes} minutes of studying. A new personal record.",
-                    "{minutes} minutes. Truly, the scholars will write about this."],
-    "start_study": ["Study mode engaged. Cue the montage.", "The syllabus has the floor, Boss.",
-                    "Study mode on. Opening credits complete."],
-    "late": ["It's {clock}. The clock is doing overtime.", "{clock}, Boss. The graveyard shift is officially staffed."],
-    "everyday": ["Done. You're welcome.", "Easy. Next?", "Consider it handled. As usual.", "Another triumph.",
-                 "On it, Boss. Well — done it, actually.", "Systems nominal. No fanfare required.",
-                 "Handled. I'd take a bow, but no body.", "Consider it sorted, Boss."],
-    "game_toast": ["{subject}study mode is on… and so is {app}. Interesting study technique.",
-                   "{app} during {subject}? The syllabus must have changed."],
-    "roast": ["The tabs could form a committee.", "The pie chart is practising its dramatic entrance.",
-              "A day with more genres than a streaming menu.", "The spreadsheet could use an intermission."],
-}
+ROASTS = ("The tabs could form a committee.", "The pie chart is practising its dramatic entrance.",
+          "A day with more genres than a streaming menu.", "The spreadsheet could use an intermission.")
 
 _OFF = re.compile(r"^(?:be serious|sarcasm off|no (?:more )?(?:jokes|sarcasm)|turn off (?:the |your )?(?:sarcasm|jokes|humou?r)"
                   r"|stop (?:joking|roasting me))$", re.I)
@@ -84,6 +46,7 @@ _ON = re.compile(r"^(?:sarcasm on|turn on (?:the |your )?(?:sarcasm|jokes|humou?
 _ROAST = re.compile(r"^roast (?:me|my (?P<week>week)|my day)(?: today| for today| this week)?$", re.I)
 
 _toasted: set[str] = set()  # game-toast keys already shown
+_moments: 'MomentPolicy | None' = None
 
 
 # ── Switch ────────────────────────────────────────────────────────────────────
@@ -115,7 +78,7 @@ def run(parsed: dict) -> str:
 
     if not remote_request.get() and not remote_origin.get():
         character.serious(off)
-    return "Fine. Serious mode. No jokes." if off else "Sarcasm back online. You asked for this."
+    return "Serious mode is on." if off else "Playful replies are available again."
 
 
 # ── What's going on ───────────────────────────────────────────────────────────
@@ -157,7 +120,7 @@ def _minutes_today(now: datetime, days: int = 1) -> dict[str, int]:
 
 
 def now_line(now: datetime | None = None) -> str:
-    """For the chat prompt: what the user is doing right now, so jokes are about real things. "" if nothing."""
+    """Give the chat prompt the current schedule, mode and activity facts."""
     if not is_on():
         return ""
     now = now or datetime.now()
@@ -180,100 +143,6 @@ def now_line(now: datetime | None = None) -> str:
         if parts else ""
 
 
-# ── Quips on command replies ──────────────────────────────────────────────────
-
-def _say(kind: str, now: datetime, **fields) -> str | None:
-    from services.mind.expression import claim
-
-    choices = QUIPS[kind]
-    first = random.choice(choices)
-    for template in (first, *(line for line in choices if line != first)):
-        line = template.format(**fields)
-        if claim(f"quip:{kind}:{choices.index(template)}", line, now=now, joke=True):
-            return line
-    return None
-
-
-def _target(parsed: dict) -> tuple[str | None, str | None]:
-    """(name, category) of what a command opened: an app or a site."""
-    if name := parsed.get("app_name"):
-        category = categorize("app", name.lower())
-        if category not in DISTRACTING:  # "open instagram" / "open youtube": the site's category
-            category = categorize("web", None, f"{name.lower().replace(' ', '')}.com") if category == "other" else category
-        return name, category
-    if url := parsed.get("url"):
-        domain = urlparse(url if "//" in url else "//" + url).netloc or url
-        return domain.removeprefix("www."), categorize("web", None, domain)
-    return None, None
-
-
-def _times_this_hour(parsed: dict, now: datetime) -> int:
-    from services.activity.log import TARGET_KEYS, activity_log
-
-    target = next((str(parsed[k]) for k in TARGET_KEYS if parsed.get(k)), None)
-    if not target:
-        return 0
-    return len(activity_log.search("kind = 'command' AND action = ? AND target LIKE ? AND at >= ?",
-                                   [parsed.get("action"), f"%{target}%", (now - timedelta(hours=1)).isoformat()]))
-
-
-def _joke(kind: str, where: str, weight: float, now: datetime, **fields) -> str | None:
-    """The line, if FRIDAY's learned sense of humour says a joke fits here (services/mind/humour.py)."""
-    from services.mind import character
-
-    if not humour.allowed(now):
-        return None
-    traits = character.snapshot(now)["traits"]
-    weight *= (.6 + traits["humour"]) * (.5 + traits["sass"])
-    if humour.should_joke(where, weight) and (line := _say(kind, now, **fields)):
-        humour.told(where, kind)
-        return line
-    return None
-
-
-def quip(ran: list[tuple[dict, bool]], now: datetime) -> str | None:
-    """A line to add after a command's reply, or None. How often is learned, per situation, from the Boss's reactions."""
-    parsed, ok = ran[-1]
-    if not ok:
-        return None
-    action = parsed.get("action")
-    app, category = _target(parsed)
-    if category in DISTRACTING:  # an obvious opening: counts more (weight), but still learned
-        study, klass, deadline = _study_mode(), _class_now(now), _deadline_soon(now)
-        if study:
-            return _joke("study_mode", "study", OPENING, now, app=app, subject=f"{study['subject']} " if study.get("subject") else "")
-        if klass:
-            return _joke("class", "study", OPENING, now, app=app, subject=klass["subject"])
-        if deadline:
-            from services.proactive import deadlines
-            return _joke("deadline", "deadline", OPENING, now, app=app, deadline=deadline["what"],
-                         when=deadlines.when(datetime.fromisoformat(deadline["due"]), now))
-        if (n := _times_this_hour(parsed, now)) >= REPEAT_LIMIT:
-            return _joke("repeat", humour.situation(now), OPENING, now, app=app, n=n)
-    if action == "end_mode" and parsed.get("routine") == "study" and parsed.get("minutes") is not None \
-            and parsed["minutes"] < SHORT_STUDY:
-        return _joke("short_study", "study", OPENING, now, minutes=max(1, parsed["minutes"]))
-    if action == "start_mode" and parsed.get("routine") == "study":
-        return _joke("start_study", "study", 1.5, now)
-    if 1 <= now.hour < 5:
-        return _joke("late", "late", 1.0, now, clock=now.strftime("%I:%M %p").lstrip("0"))
-    if action in EVERYDAY:
-        return _joke("everyday", humour.situation(now), 0.8, now)
-    return None
-
-
-def season(result, ran: list | None, now: datetime | None = None):
-    """intent.try_system_action's reply with a quip added, when one fits."""
-    if result is None or not ran or not result.success or not is_on():
-        return result
-    try:
-        line = quip(ran, now or datetime.now())
-    except Exception as e:  # a joke must never break a command
-        logger.info(f"Quip skipped: {e}")
-        return result
-    return result._replace(message=f"{result.message} {line}") if line else result
-
-
 # ── Proactive ─────────────────────────────────────────────────────────────────
 
 def game_toast(app: str | None, now: datetime) -> str | None:
@@ -282,15 +151,35 @@ def game_toast(app: str | None, now: datetime) -> str | None:
         return None
     study, klass = _study_mode(), _class_now(now)
     if study:
-        key, subject = f"{now.date()}:{study.get('since')}:{app}", f"{study['subject']} " if study.get("subject") else ""
+        key = f"{now.date()}:{study.get('since')}:{app}"
+        line = f'{app} is open during the {study["subject"]} study session.' if study.get('subject') else f'{app} is open during study mode.'
     elif klass:
-        key, subject = f"{now.date()}:{klass['start']}:{app}", f"{klass['subject']} class"
+        key = f"{now.date()}:{klass['start']}:{app}"
+        line = f'{app} is open while {klass["subject"]} is scheduled.'
     else:
         return None
     if key in _toasted:
         return None
     _toasted.add(key)
-    return _say("game_toast", now, app=app, subject=subject)
+    return line
+
+
+def bind_moments(policy: 'MomentPolicy | None') -> None:
+    global _moments
+    _moments = policy
+
+
+def offer_game_moment(app: str | None) -> None:
+    from core.alive_events import Sensor
+    from services.mind.moments import MomentCandidate
+
+    policy = _moments
+    if policy is None or not policy.bus.sensor_enabled(Sensor.ACTIVITY):
+        return
+    if game_toast(app, policy.store.clock.now()):
+        policy.submit(MomentCandidate('personality.game', 'A game is open during scheduled study time.',
+                                      policy.settings.policy.game_notice_urgency, 0, (), 'personality.game',
+                                      'Opted-in Activity detected gaming during a study session or scheduled class.'))
 
 
 # ── Roast me ──────────────────────────────────────────────────────────────────
@@ -307,13 +196,26 @@ def _roast_facts(now: datetime, week: bool) -> str:
 
 
 def roast_reply(now: datetime | None = None, week: bool = False) -> str:
-    now = now or datetime.now()
+    import sqlite3
+
+    from services.mind.bond import local_ledger
+
+    ledger = local_ledger()
+    now = now or (ledger.store.clock.now() if ledger is not None else datetime.now())
     facts = _roast_facts(now, week)
-    if not humour.allowed(now):
+    if ledger is None:
         return facts
-    line = _say("roast", now)
+    try:
+        if not ledger.permit_roast(1, appropriate=humour.allowed(now)):
+            return facts
+    except (OSError, sqlite3.Error) as error:
+        logger.debug('Bond roast decision unavailable (%s)', type(error).__name__)
+        return facts
+    from services.mind.expression import claim
+    line = next((line for line in random.sample(ROASTS, len(ROASTS))
+                 if claim('roast:' + str(ROASTS.index(line)), line, now=now, joke=True)), None)
     if line:
-        humour.told(humour.situation(now), "roast")
+        humour.told(humour.situation(now), "roast", now=now.timestamp())
     return f"{facts} {line}" if line else facts
 
 

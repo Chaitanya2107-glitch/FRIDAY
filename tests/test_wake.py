@@ -35,123 +35,53 @@ def test_match_wake(heard, command):
     assert match_wake(heard) == command
 
 
-# ── The listening loop ────────────────────────────────────────────────────────
+# ── Keyword standby and handoff ────────────────────────────────────────────────
 
-SPEECH, QUIET = np.full(CHUNK_SAMPLES, 0.5, dtype=np.float32), np.zeros(CHUNK_SAMPLES, dtype=np.float32)
+def test_only_a_keyword_hit_starts_command_capture(monkeypatch):
+    from services.voice.stt import stt
 
+    listener = WakeListener()
+    heard, count = [], 0
 
-@pytest.fixture
-def mic(monkeypatch):
-    """The fake mic plays `script`: a list of (chunk, times) — then stays quiet. Speech = non-zero samples."""
-    def speech_segments(audio):
-        loud = np.flatnonzero(audio)
-        return [(int(loud[0]), int(loud[-1]) + 1)] if len(loud) else []
-    monkeypatch.setattr(wake, "_speech_segments", speech_segments)
+    def predict(chunk, threshold, cooldown):
+        heard.append((threshold, cooldown))
+        return count == 3
 
-    state = SimpleNamespace(script=[], heard=[], reads=0)
+    listener._keyword = SimpleNamespace(reset=lambda: None, predict=predict)
+    monkeypatch.setattr(stt, "stop_word", lambda _: False)
 
-    def read_chunk():
-        state.reads += 1
-        for step in state.script:
-            if step[1]:
-                step[1] -= 1
-                return step[0]
-        return QUIET
-    state.read_chunk = read_chunk
-    return state
+    def read():
+        nonlocal count
+        count += 1
+        return np.zeros(CHUNK_SAMPLES, dtype=np.float32)
 
+    def capture(read, initial, cancelled, paused, barge):
+        assert listener.armed.is_set()
+        assert len(initial) == count == 3
+        return Wake("what time is it", False)
 
-def listen(mic, texts, timeout=60, paused=lambda: False, cancelled=lambda: False, saying=list, interrupt=None):
-    replies = iter(texts)
-
-    def transcribe(audio):
-        mic.heard.append(len(audio) // CHUNK_SAMPLES)
-        return next(replies)
-    result = WakeListener(transcribe)._listen(
-        mic.read_chunk, cancelled, timeout, paused, saying, interrupt or (lambda: None),
-    )
-    return result.command if result and not result.interrupted else result
+    monkeypatch.setattr(listener, "_capture", capture)
+    result = listener._listen(read, lambda: count > 5, float("inf"), lambda: False, list, lambda: None)
+    assert result == Wake("what time is it", False)
+    assert heard == [(.5, 2.)] * 3
 
 
-def test_utterances_are_transcribed_after_they_end_and_only_a_wake_phrase_returns(mic):
-    mic.script = [[QUIET, 6], [SPEECH, 12], [QUIET, 12], [SPEECH, 15]]
-    assert listen(mic, ["what's for dinner", "Hey Friday, work mode"]) == "work mode"
-    assert len(mic.heard) == 2  # two utterances, each transcribed once
+def test_missing_keyword_does_not_open_microphone(monkeypatch, tmp_path):
+    from services.voice import keyword
 
+    def missing():
+        raise keyword.KeywordUnavailable("No wake model")
 
-def test_command_after_a_breath_is_heard_without_reopening_the_mic(mic):
-    mic.script = [[QUIET, 3], [SPEECH, 8], [QUIET, 9], [SPEECH, 12]]  # "Hey Friday" … "open Notepad"
-    assert listen(mic, ["Hey Friday.", "Open Notepad."]) == "Open Notepad."
-
-
-def test_bare_wake_phrase_then_silence_asks_for_the_command(mic):
-    mic.script = [[QUIET, 3], [SPEECH, 8]]
-    assert listen(mic, ["Hey Friday."]) == ""
-    assert len(mic.heard) == 1
-
-
-def test_switching_off_stops_the_wait(mic):
-    calls = []
-    assert listen(mic, [], cancelled=lambda: calls.append(1) or len(calls) > 5) is None
-
-
-def test_gives_up_after_the_auto_off_time(mic):
-    with pytest.raises(WakeTimeout):
-        listen(mic, [], timeout=-1)
-
-
-def test_audio_is_ignored_while_the_voice_hotkey_is_listening(mic):
-    mic.script = [[SPEECH, 20], [QUIET, 12], [SPEECH, 12]]
-    hotkey_listening = lambda: mic.reads <= 30
-    assert listen(mic, ["hey friday what time is it"], paused=hotkey_listening) == "what time is it"
-    assert len(mic.heard) == 1
-
-
-# ── Interrupting FRIDAY ───────────────────────────────────────────────────────
-
-@pytest.mark.parametrize("heard, saying, command", [
-    ("the forecast for today is sunny hey friday stop", [], "stop"),
-    ("rain later on. Hey, Friday, what time is it", [], "what time is it"),
-    ("it's going to be a warm day and", [], None),
-    ("hi I'm Friday, hey friday, how can I help", ["Hi! I'm Friday — hey Friday, how can I help?"], None),
-    ("see you on friday", [], None),
-])
-def test_wake_phrase_said_over_friday(heard, saying, command):
-    assert match_wake(heard, anywhere=True, friday_is_saying=saying) == command
-
-
-def test_hey_friday_over_friday_stops_it_and_takes_the_command(mic):
-    stopped = []
-    mic.script = [[SPEECH, 40], [QUIET, 12]]
-    friday_talking = lambda: [] if stopped else ["The weather today is sunny with a light breeze."]
-    result = listen(mic, [
-        "The weather today is",                                    # a check: only FRIDAY so far
-        "is sunny with a light hey friday what's",                 # the user cuts in
-        "sunny with a light breeze hey friday what's the time",    # the whole utterance, once they finish
-    ], saying=friday_talking, interrupt=lambda: stopped.append(mic.reads))
-    assert result == Wake("what's the time", interrupted=True)
-    assert stopped == [20]  # stopped as soon as it heard "hey friday", not at the end
-
-
-def test_friday_saying_its_own_name_does_not_interrupt_it(mic):
-    mic.script = [[SPEECH, 30]]
-    saying = ["Hey Friday is how you wake me up."]
-    stopped = []
-    result = listen(mic, ["hey friday is how you wake"] * 3, cancelled=lambda: mic.reads > 30,
-                    saying=lambda: saying, interrupt=lambda: stopped.append(1))
-    assert result is None and stopped == []
-
-
-def test_long_speech_is_cut_into_pieces(mic):
-    mic.script = [[SPEECH, 200]]
-    assert listen(mic, ["blah " * 50, "hey friday mute"]) == "mute"
-    assert max(mic.heard) <= wake.MAX_UTTERANCE_SECONDS * 10 + 3
+    monkeypatch.setattr(keyword, "Keyword", missing)
+    monkeypatch.setattr(wake, "_open_microphone", lambda: pytest.fail("A missing wake model opened the mic"))
+    with pytest.raises(wake.FridayError, match=r"Ctrl\+Alt\+Space"):
+        WakeListener().wait(lambda: False, 1, lambda: False)
 
 
 def test_only_one_wait_at_a_time(monkeypatch):
     monkeypatch.setattr(wake, "TAKEOVER_SECONDS", 0.01)
-    listener = WakeListener(lambda audio: "")
-    listener._busy.acquire()  # another wait has the mic
+    listener = WakeListener()
+    listener._busy.acquire()
     with pytest.raises(wake.FridayError) as error:
         listener.wait(lambda: True, 1, lambda: False)
     assert error.value.status_code == 409
@@ -161,6 +91,7 @@ def test_only_one_wait_at_a_time(monkeypatch):
 
 @pytest.fixture
 def wake_api(monkeypatch):
+    monkeypatch.setattr(voice_route.options, "can_speak", lambda **_: True)
     state = SimpleNamespace(command="set volume to 40", spoken=[], recorded=0, sessions=[])
 
     def fake_wait(cancelled, timeout_seconds, paused, friday_speech, interrupt):
@@ -171,8 +102,8 @@ def wake_api(monkeypatch):
             return None
         return state.command if isinstance(state.command, Wake) else Wake(state.command, False)
     monkeypatch.setattr(voice_route.wake_listener, "wait", fake_wait)
-    monkeypatch.setattr(voice_route.recorder, "record", lambda: setattr(state, "recorded", state.recorded + 1) or b"")
-    monkeypatch.setattr(voice_route.stt, "transcribe", lambda audio, log=True: "take a screenshot")
+    state.heard = "take a screenshot"
+    monkeypatch.setattr(voice_route, "record_command", lambda: setattr(state, "recorded", state.recorded + 1) or (state.heard, None))
     monkeypatch.setattr(voice_route, "_speak_in_background", lambda text, cache=False: state.spoken.append(text))
     monkeypatch.setattr(voice_route, "_memory", SimpleNamespace(
         get_recent_history=lambda: [], save_message=lambda role, content: None,
@@ -244,7 +175,7 @@ def test_false_wakes_are_logged_and_counted(wake_api, monkeypatch):
     body = wake_api.client.post("/api/v1/voice/wake", json={"session": "h"}).json()
     assert body["response"] == "Sorry — my mistake." and wake_api.spoken == ["Volume set to 40%."]
     wake_api.command = ""  # woke, then nothing was said
-    monkeypatch.setattr(voice_route.stt, "transcribe", lambda audio, log=True: "")
+    wake_api.heard = ""
     assert wake_api.client.post("/api/v1/voice/wake", json={"session": "h"}).status_code != 200
     assert [e["mistake"] for e in map(json.loads, wake.LOG_PATH.read_text().splitlines())] == [False, True, True]
     assert "woke me 3 times; 2 were mistakes (67%)" in wake.stats()

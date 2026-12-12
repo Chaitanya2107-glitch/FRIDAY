@@ -4,7 +4,9 @@ import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
-val SIGNALS = setOf("app_usage", "screen", "battery", "network", "motion", "places", "audio_devices", "media", "notifications", "sleep", "steps", "interruption")
+val SIGNALS = setOf("app_usage", "screen", "battery", "network", "motion", "places", "audio_devices",
+    "media", "notifications", "sleep", "steps", "interruption", "app_category", "notification_counts",
+    "wifi_proximity", "bluetooth_proximity")
 
 @Serializable data class PhoneEvent(val id: String, val timestamp: Double, val type: String, val payload: JsonObject)
 data class BufferedEvent(val event: PhoneEvent, val sentAt: Long = 0)

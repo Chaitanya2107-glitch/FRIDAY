@@ -39,8 +39,12 @@ class SystemResponse(BaseModel):
 async def system_control(request: SystemRequest):
     """Use the same local and AI command routing as chat and voice."""
     from services.automation import intent
+    from services.mind.emotion import observe_owner_interaction
     from services.mind.replies import REMARKS
     from services.screen_watch import commands as screen_commands
+
+    if await observe_owner_interaction(request.command):
+        return SystemResponse(command='', success=True, action='emotional_residue', result='')
     screen = await screen_commands.handle(request.command, remote=intent.remote_request.get())
     if screen is not None:
         if request.speak and screen.speech != "":
@@ -150,4 +154,6 @@ async def bar_outcome(body: BarOutcome):
 @router.post("/notify/respond")
 async def notification_button(request: NotifyResponse):
     """A notification button was clicked (interfaces/protocol_handler.py). Only tokens FRIDAY issued count."""
-    return {"message": await asyncio.to_thread(buttons.respond, request.token, request.answer)}
+    from services.screen_watch.commands import local_request
+
+    return {"message": await asyncio.to_thread(buttons.respond, request.token, request.answer, local=local_request.get())}

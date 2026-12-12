@@ -98,8 +98,11 @@ async def complete_provider(name, provider, *, attempt_timeout=None, response_sc
                             pinned_model=None, on_text=None, **params):
     """Apply the same capacity, deadline and validation to a single provider attempt."""
     require_enabled()
-    from providers.policy import check_allowed
+    from providers.policy import check_allowed, on_device_ollama, voice_local
     check_allowed()
+    if voice_local.get() and (name != "ollama" or not on_device_ollama()
+                              or provider.get_model_name().endswith((":cloud", "-cloud"))):
+        raise ModelUnavailable("Voice requests require a model on this device.")
 
     async def invoke():
         if pinned_model and name == "openrouter":
@@ -188,7 +191,9 @@ def provider_chain(primary: str) -> list[str]:
     The requested provider first, then the configured fallbacks, without repeats.
     Offline (services/network/status.py), only the local model: API calls would just time out.
     """
-    from providers.policy import purpose
+    from providers.policy import on_device_ollama, purpose, voice_local
+    if voice_local.get():
+        return ["ollama"] if config.provider_is_configured("ollama") and on_device_ollama() else []
     if purpose.get() in {"cognitive_review", "notification_review", "inquiry"}:
         # Background judgement stays on this machine, even if Ollama fails.
         return ["ollama"] if config.provider_is_configured("ollama") else []

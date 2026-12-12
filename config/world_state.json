@@ -1,0 +1,72 @@
+{
+  "_comments": {
+    "default_city": "Offline city selected before the first Island Settings change.",
+    "cities": "Add a city slug with its center coordinates and IANA timezone. Settings lists these cities without geocoding.",
+    "tick_seconds": "Seconds between sky updates and due checks.",
+    "twilight_minutes": "Extend the dawn and sunset tints this far into daylight.",
+    "weather_cache_minutes": "Minimum time between successful weather refreshes.",
+    "weather_retry_minutes": "Wait before retrying an unavailable provider.",
+    "weather_stale_hours": "Maximum age for displaying weather during an outage. Stale data cannot drive cues.",
+    "weather_timeout_seconds": "HTTP timeout for each optional Open-Meteo request.",
+    "forecast_hours": "Number of forecast hours requested for departure warnings.",
+    "winter_months": "Local calendar months that add a scarf in the absence of a festival accessory.",
+    "scarf_max_celsius": "Hide the winter scarf when fresh weather is warmer than this.",
+    "dark_mood_delta": "Small nighttime adjustment to the opted-in Inner Weather signal.",
+    "decision_retention_days": "Keep numeric world decision receipts for this many days.",
+    "moments": "Cadence, local time windows, evidence thresholds and editable wording for world moments. Use $event or $hours where shown."
+  },
+  "default_city": "kolkata",
+  "cities": {
+    "ahmedabad": {"name": "Ahmedabad", "latitude": 23.02, "longitude": 72.57, "timezone": "Asia/Kolkata"},
+    "bengaluru": {"name": "Bengaluru", "latitude": 12.97, "longitude": 77.59, "timezone": "Asia/Kolkata"},
+    "chennai": {"name": "Chennai", "latitude": 13.08, "longitude": 80.27, "timezone": "Asia/Kolkata"},
+    "delhi": {"name": "Delhi", "latitude": 28.61, "longitude": 77.21, "timezone": "Asia/Kolkata"},
+    "hyderabad": {"name": "Hyderabad", "latitude": 17.39, "longitude": 78.49, "timezone": "Asia/Kolkata"},
+    "kolkata": {"name": "Kolkata", "latitude": 22.57, "longitude": 88.36, "timezone": "Asia/Kolkata"},
+    "mumbai": {"name": "Mumbai", "latitude": 19.08, "longitude": 72.88, "timezone": "Asia/Kolkata"},
+    "pune": {"name": "Pune", "latitude": 18.52, "longitude": 73.86, "timezone": "Asia/Kolkata"}
+  },
+  "tick_seconds": 30,
+  "twilight_minutes": 30,
+  "weather_cache_minutes": 30,
+  "weather_retry_minutes": 5,
+  "weather_stale_hours": 12,
+  "weather_timeout_seconds": 3,
+  "forecast_hours": 6,
+  "winter_months": [12, 1, 2],
+  "scarf_max_celsius": 22,
+  "dark_mood_delta": -0.05,
+  "decision_retention_days": 30,
+  "moments": {
+    "_comments": {
+      "check_minutes": "Minimum between eligibility checks and retries after a withheld notice.",
+      "urgency": "Ordinary urgency sent to Moments for each eligible cue.",
+      "bond_level": "Minimum existing Bond tier for a world notice.",
+      "screen_hours": "Observed foreground hours needed for a sunset or long-day notice.",
+      "screen_lookback_hours": "Recent hours of opted-in Activity to count toward screen time.",
+      "screen_recency_seconds": "Maximum age of the last observed foreground interval.",
+      "sunset_lead_minutes": "Consider a screen-time reminder this long before sunset.",
+      "travel_minutes": "Estimated travel time before the next confirmed College class.",
+      "rain_lead_minutes": "How early before estimated departure to consider a rain warning.",
+      "rain_probability": "Minimum percentage for a rain-coded forecast to trigger a candidate.",
+      "late_after": "Earliest city-local time for the long-day line. Moments still applies quiet hours."
+    },
+    "check_minutes": 5,
+    "urgency": 0.45,
+    "bond_level": 1,
+    "screen_hours": 3,
+    "screen_lookback_hours": 6,
+    "screen_recency_seconds": 90,
+    "sunset_lead_minutes": 35,
+    "travel_minutes": 30,
+    "rain_lead_minutes": 35,
+    "rain_probability": 60,
+    "late_after": "21:00",
+    "templates": {
+      "festival": "Wishing you a lovely $event.",
+      "sunset": "Sunset is coming up after $hours hours at the screen. Want to look outside?",
+      "rain": "Rain looks likely around departure for your next class. An umbrella might come in handy.",
+      "late": "Long day. The sun's been down for a while."
+    }
+  }
+}

@@ -85,6 +85,12 @@ class MemoryService:
                         timestamp TEXT    NOT NULL
                     );
 
+                    CREATE TABLE IF NOT EXISTS last_voice_reply (
+                        id        INTEGER PRIMARY KEY CHECK(id = 1),
+                        content   TEXT NOT NULL,
+                        timestamp TEXT NOT NULL
+                    );
+
                     -- Long-term facts about the user, stored as key/value pairs
                     -- e.g. key="name" value="Alex", key="preferred_language" value="Python"
                     CREATE TABLE IF NOT EXISTS user_facts (
@@ -139,11 +145,30 @@ class MemoryService:
         try:
             with self._connect() as conn:
                 row = conn.execute(
-                    "SELECT content FROM conversations WHERE role = 'assistant' ORDER BY id DESC LIMIT 1"
+                    """WITH last_typed_reply AS (
+                           SELECT content, timestamp FROM conversations
+                           WHERE role = 'assistant' ORDER BY id DESC LIMIT 1
+                       )
+                       SELECT content FROM (
+                           SELECT content, timestamp FROM last_typed_reply
+                           UNION ALL SELECT content, timestamp FROM last_voice_reply
+                       ) ORDER BY timestamp DESC LIMIT 1"""
                 ).fetchone()
             return row["content"] if row else None
         except sqlite3.Error as e:
             raise MemoryError(f"Failed to retrieve the last reply: {str(e)}")
+
+    def save_voice_reply(self, content: str):
+        """Keep an explicit forwarding target outside model history."""
+        try:
+            with self._connect() as conn:
+                conn.execute(
+                    """INSERT INTO last_voice_reply (id, content, timestamp) VALUES (1, ?, ?)
+                       ON CONFLICT(id) DO UPDATE SET content = excluded.content, timestamp = excluded.timestamp""",
+                    (content, self._now())
+                )
+        except sqlite3.Error as e:
+            raise MemoryError(f"Failed to save the local voice reply: {str(e)}")
 
     def get_history_count(self) -> int:
         """Return total number of messages stored."""
@@ -162,6 +187,7 @@ class MemoryService:
         try:
             with self._connect() as conn:
                 conn.execute("DELETE FROM conversations")
+                conn.execute("DELETE FROM last_voice_reply")
             logger.info("Conversation history cleared")
         except sqlite3.Error as e:
             raise MemoryError(f"Failed to clear conversation history: {str(e)}")

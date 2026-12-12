@@ -20,6 +20,9 @@ _QUERIES = {
     "executive_on": r"executive review on|enable cognitive review",
     "executive_off": r"executive review off|disable cognitive review",
     "executive_why": r"why did you decide that|show (?:your )?last executive decision",
+    'inner_weather': r'inner weather|why is (?:your|mochi\x27s) mood (?:different|like that)|why did (?:you|mochi) change (?:your |its )?mood',
+    'residue_why': r'emotional residue|why last|why did you go quiet|why did you re-engage|why did you do that',
+    'bond_status': r'bond ledger|bond status|why no roast|why did you keep it light',
     "notification_status": r"(?:notification|reminder delivery|notification brain) status|show (?:my |your |the )?notification decisions",
     "notification_why": r"why did you (?:not )?(?:send|show) (?:that|the last) notification|why (?:was|is) (?:that|the) notification (?:suppressed|deferred|withheld)",
     "reminder_retry": r"retry (?:failed|held|withheld|deferred) reminders",
@@ -42,6 +45,33 @@ def run(kind: str, *, remote: bool = False) -> ActionResult:
     mark_introspection()
     from services.automation.intent import telegram_owner
     owner_inspection = telegram_owner.get()
+    if kind == 'bond_status':
+        from services.mind import bond
+        from services.remote.context import remote_origin
+        from services.screen_watch.commands import local_request
+
+        if remote or remote_origin.get() or not local_request.get():
+            return ActionResult(False, 'Bond Ledger details are available on the desktop.', repeatable=False)
+        return ActionResult(True, bond.explain(), repeatable=False, speech='',
+                            memory_message='Reviewed local style settings.')
+    if kind == 'residue_why':
+        from services.remote.context import remote_origin
+        from services.screen_watch.commands import local_request
+
+        if remote or remote_origin.get() or not local_request.get():
+            return ActionResult(False, 'Residue details are available on the desktop.', repeatable=False)
+        from services.mind.emotion import local_inner_weather
+        from services.mind.moments import why_last
+
+        model = local_inner_weather()
+        return ActionResult(True, why_last(model.store if model is not None else None), repeatable=False,
+                            memory_message='Reviewed local interaction metadata.', speech='')
+    if kind == 'inner_weather':
+        from services.mind.emotion import local_inner_weather
+
+        model = None if remote else local_inner_weather()
+        return ActionResult(model is not None, model.explain() if model is not None else
+                            'Inner Weather details are available on the running desktop.', repeatable=False)
     if kind == 'working_memory':
         if remote and not owner_inspection:
             return ActionResult(False, 'Working memory is available at the laptop or in your authenticated owner chat.', repeatable=False)

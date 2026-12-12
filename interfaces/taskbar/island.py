@@ -86,9 +86,10 @@ class IslandDesktop:
             reply.raise_for_status()
             return reply.json()
 
-    def notify(self, text, transient=False, *, private=False):
+    def notify(self, text, transient=False, *, private=False, computation=None):
         try:
-            if self._post('event', {'kind': 'response', 'text': text, 'transient': transient,
+            if self._post('event', {'kind': 'response', 'text': text[:4000] if computation else text, 'transient': transient,
+                                    **({'computation': computation} if computation and not private else {}),
                                     **({'private': True} if private else {})})['accepted']:
                 return
         except (httpx.HTTPError, OSError, ValueError):

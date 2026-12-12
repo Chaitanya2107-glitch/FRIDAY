@@ -54,6 +54,7 @@ _conversation_hotkey_listener = None
 _chat_done_listener = None
 _wake_hotkey_listener = None
 _remote_off_hotkey_listener = None
+_mute_voice_hotkey_listener = None
 _submit_listener = None
 
 
@@ -186,6 +187,16 @@ def _run_handy(flag: str) -> bool:
 
 def _handy_hotkey(hwnd, edit_hwnd):
     """Ctrl+Alt+F: open the bar and start Handy; pressed again, stop Handy (it then pastes)."""
+    from services.voice.options import load
+
+    if not load()["microphone"]:
+        if _state["handy"]:
+            _run_handy("--cancel")
+        _state["handy"] = False
+        _show(hwnd, edit_hwnd)
+        user32.SetWindowTextW(edit_hwnd, "The microphone is off. Type a command instead.")
+        user32.SendMessageW(edit_hwnd, EM_SETSEL, 0, -1)
+        return
     if _state["handy"] and _state["visible"]:
         _run_handy("--toggle-transcription")
         return
@@ -322,6 +333,9 @@ def _make_wndproc(hwnd_box):
             if wparam == REMOTE_OFF_HOTKEY_ID:
                 if _remote_off_hotkey_listener:
                     _remote_off_hotkey_listener()
+            elif wparam == MUTE_VOICE_HOTKEY_ID:
+                if _mute_voice_hotkey_listener:
+                    _mute_voice_hotkey_listener()
             elif wparam == VOICE_HOTKEY_ID:
                 if _voice_hotkey_listener:
                     _voice_hotkey_listener()
@@ -462,6 +476,11 @@ def set_remote_off_hotkey_listener(listener):
     _remote_off_hotkey_listener = listener
 
 
+def set_mute_voice_hotkey_listener(listener):
+    global _mute_voice_hotkey_listener
+    _mute_voice_hotkey_listener = listener
+
+
 def create():
     """Create the hidden command bar and register the hotkeys. Call on the thread that runs the loop."""
     global _hwnd
@@ -537,6 +556,8 @@ def create():
         logger.warning("Could not register Ctrl+Alt+C for conversation mode — another app may already use it")
     if not user32.RegisterHotKey(hwnd, HANDY_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("F")):
         logger.warning("Could not register Ctrl+Alt+F for Handy — another app may already use it")
+    if not user32.RegisterHotKey(hwnd, MUTE_VOICE_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, ord("M")):
+        logger.warning("Could not register Ctrl+Alt+M for voice mute")
     if not user32.RegisterHotKey(hwnd, REMOTE_OFF_HOTKEY_ID, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, ord('R')):
         logger.warning('Could not register Ctrl+Alt+Shift+R for remote off — another app may already use it')
 
@@ -555,6 +576,7 @@ def run_message_loop():
     user32.UnregisterHotKey(_hwnd, HANDY_HOTKEY_ID)
     user32.UnregisterHotKey(_hwnd, CONVERSATION_HOTKEY_ID)
     user32.UnregisterHotKey(_hwnd, REMOTE_OFF_HOTKEY_ID)
+    user32.UnregisterHotKey(_hwnd, MUTE_VOICE_HOTKEY_ID)
 
 
 def request_show():

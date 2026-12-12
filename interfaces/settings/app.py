@@ -270,6 +270,7 @@ class SettingsWindow:
             self.notebook.add(editor, text=label)
         self.notebook.bind('<<NotebookTabChanged>>', self.changed)
         ttk.Label(footer, text='Ctrl+S  Save     Ctrl+N  New     F5  Reload', style='Muted.TLabel').grid(row=0, column=0, sticky='w')
+        ttk.Button(footer, text='Voice options', command=self.voice_options).grid(row=0, column=4, padx=(10, 0))
         root.bind('<Control-s>', lambda event: self.current().save())
         root.bind('<Control-n>', lambda event: self.current().new())
         root.bind('<F5>', lambda event: self.reload())
@@ -285,6 +286,11 @@ class SettingsWindow:
             self.connection.set(str(error))
         self.model_enabled.set(self.model_mode == 'on')
         self.model_option.configure(state='normal' if self.model_mode is not None else 'disabled')
+
+    def voice_options(self):
+        from interfaces.settings.voice import VoiceOptions
+
+        VoiceOptions(self)
 
     def refresh_runtime_settings(self):
         self.submit(lambda: self.client.model_mode(), self.model_updated)

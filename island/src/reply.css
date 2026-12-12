@@ -24,3 +24,8 @@
 .capsule-reply-actions:empty { display: none; }
 .capsule-reply-actions button { margin-top: 10px; border-radius: 8px; padding: 5px 10px; color: var(--accent); background: var(--surface-hover); }
 .clipboard-swatch { display: inline-block; width: 24px; height: 24px; flex-shrink: 0; border: 1px solid currentColor; border-radius: 5px; vertical-align: middle; }
+.computation-card:not([hidden]) { display: grid; justify-items: start; gap: 4px; margin-block: 5px; min-width: 0; }
+.computation-badge { border: 1px solid currentColor; border-radius: 4px; padding: 1px 5px; font-size: 10px; color: var(--muted); }
+.computation-badge[data-status='verified'] { color: var(--accent); }
+.computation-badge[data-status='failed'] { color: var(--danger); }
+.computation-math { max-width: 100%; overflow-x: auto; padding-block: 3px; line-height: 1.4; }

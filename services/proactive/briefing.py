@@ -122,6 +122,9 @@ def weather(city: str | None = None) -> str:
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as e:
         logger.warning(f"Weather unavailable: {e}")
         return ""
+    from services.mind.emotion import note_weather
+
+    note_weather(code)
     text = f"It's {round(now_temp)}° and {WEATHER_WORDS.get(code, 'mixed weather')} in {name}, with a high of {round(high)}°"
     if rain is not None and rain >= RAIN_WORTH_MENTIONING:
         text += f" and a {rain}% chance of rain"

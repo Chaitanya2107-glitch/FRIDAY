@@ -1,10 +1,19 @@
 """Plain formatting/filtering functions: testable without Tcl or a backend."""
 from datetime import datetime, timedelta
+from typing import get_args
 from urllib.parse import urlsplit
 import textwrap
+from core.alive_config import OddsType, OddsUnit
 
 DAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
 KINDS = ('assignment', 'homework', 'exam', 'project', 'other')
+ESTIMATE_FIELDS = [
+    ('odds_type', 'Work type (optional)', ('', *get_args(OddsType))),
+    ('odds_unit', 'Work unit', get_args(OddsUnit)),
+    ('odds_size', 'Estimated units (optional)', None),
+    ('odds_remaining', 'Remaining units (optional)', None),
+    ('odds_focus', 'Exact app or full file path (optional)', None),
+]
 FIELDS = {
     'timetable': [('day', 'Day', DAYS), ('start', 'Start (24h HH:MM)', None),
                   ('end', 'End (24h HH:MM)', None), ('subject', 'Subject', None)],
@@ -12,9 +21,10 @@ FIELDS = {
                  ('email', 'Faculty email (optional)', None), ('notes', 'Notes', 'text')],
     'deadlines': [('what', 'Assignment / homework title', None), ('subject', 'Subject (optional)', None),
                   ('kind', 'Kind', KINDS), ('date', 'Due date (YYYY-MM-DD)', None), ('time', 'Due time (24h HH:MM)', None),
-                  ('done', 'Completed', 'bool'), ('notes', 'Notes', 'text')],
+                  ('done', 'Completed', 'bool'), *ESTIMATE_FIELDS, ('notes', 'Notes', 'text')],
     'exams': [('subject', 'Subject', None), ('date', 'Exam date (YYYY-MM-DD)', None),
-              ('time', 'Start (24h HH:MM)', None), ('venue', 'Venue', None), ('done', 'Completed', 'bool'), ('notes', 'Notes', 'text')],
+              ('time', 'Start (24h HH:MM)', None), ('venue', 'Venue', None), ('done', 'Completed', 'bool'),
+              *ESTIMATE_FIELDS, ('notes', 'Notes', 'text')],
     'events': [('title', 'Event title', None), ('date', 'Date (YYYY-MM-DD)', None), ('start', 'Start (24h HH:MM)', None),
                ('end', 'End (optional, HH:MM)', None), ('location', 'Location', None), ('notes', 'Notes', 'text')],
 }
@@ -62,7 +72,7 @@ def filtered(rows, subject='', status='All', kind='All', now=None):
 def defaults(section, row=None, now=None):
     now = now or datetime.now()
     result = {'day': DAYS[now.weekday()], 'start': '09:00', 'end': '10:00', 'time': '23:59',
-              'date': (now + timedelta(days=1)).date().isoformat(), 'kind': 'assignment', 'done': False}
+              'date': (now + timedelta(days=1)).date().isoformat(), 'kind': 'assignment', 'done': False, 'odds_unit': 'task'}
     if section == 'events':
         result['end'] = ''
     if section == 'exams':
@@ -71,11 +81,13 @@ def defaults(section, row=None, now=None):
     if row and row.get('due'):
         result['date'], _, result['time'] = row['due'].partition('T')
         result['time'] = result['time'][:5]
-    return {key: result.get(key, '') for key, _, _ in FIELDS[section]}
+    return {key: result[key] if result.get(key) is not None else '' for key, _, _ in FIELDS[section]}
 
 
 def payload(section, values, row=None):
     result = dict(values)
+    if 'odds_type' in result and not result['odds_type']:
+        result['odds_type'] = None
     if section == 'deadlines':
         result['due'] = result.pop('date') + 'T' + result.pop('time')
         result['venue'] = (row or {}).get('venue', '')

@@ -1,0 +1,92 @@
+# Opt in with sensors.residue in alive.json. Choose low, normal, or high.
+sensitivity: normal
+sensitivity_scales: {low: 0.7, normal: 1, high: 1.25}
+
+# Match whole clauses. Keep phrases lowercase. Keys are the trigger IDs in receipts.
+phrases:
+  dismissal:
+    shut_up: ['shut up']
+    stop_talking: ['stop talking', 'stop speaking']
+    be_quiet: ['be quiet', 'leave me alone']
+    chup_ho_ja: ['chup ho ja', 'chup ho jao', 'chup raho', 'bas kar', 'bas karo']
+  rudeness:
+    stfu: ['stfu']
+    useless: ["you're useless", 'you are useless', 'tum useless ho']
+    idiot: ["you're an idiot", 'you are an idiot', 'you idiot']
+    bakwaas: ['kya bakwaas hai', 'bakwas band karo', 'bakwaas band karo']
+  apology:
+    sorry: ['sorry', "i'm sorry", 'i am sorry', 'sorry yaar', 'really sorry']
+    sorry_for_being_rude: ['sorry for being rude', "i'm sorry for being rude", 'sorry i snapped', 'sorry about earlier']
+    my_fault: ['my bad', 'my fault', 'i apologize', 'i apologise']
+    maaf_karna: ['maaf karna', 'maaf kar do', 'meri galti', 'meri galti thi']
+  thanks:
+    thank_you: ['thanks', 'thank you', 'thank you so much', 'thanks a lot', 'thanks for helping', 'thank you for helping']
+    shukriya: ['shukriya', 'dhanyavaad', 'dhanyavad', 'thanks yaar']
+  praise:
+    good_work: ['nice work', 'good job', 'great job', 'well done', 'that helped']
+    kamaal: ['kamaal kar diya', 'mast kaam', 'bahut accha', 'bahut achha']
+  affection:
+    fondness: ["you're the best", 'you are the best', 'sending hugs', 'you are a good friend']
+    best_yaar: ['tu best hai', 'tum best ho']
+# These may surround an otherwise exact match. A bare "stop" only counts during playback.
+lead_in: ['hey friday', 'hey mochi', 'friday', 'mochi', 'ugh', 'just', 'please', 'arrey', 'arre', 'yaar']
+address: ['friday', 'mochi', 'please', 'yaar']
+interrupted_stop: ['stop', 'stop it', 'ok stop', 'okay stop', 'quiet', 'hush', 'silence', 'enough']
+banter_cues: ['lol', 'lmao', 'haha', 'jk', 'just kidding', 'mazaak kar raha tha', 'mazaak tha']
+casual_banter: ['stfu']  # With a banter cue, this is ambiguous even without a P3 tier.
+# Apply emphasis only to a matched negative phrase. Long inputs are left neutral.
+max_characters: 4000
+caps_min_letters: 4
+emphasis_marks: 2
+emphasis_multiplier: 1.2
+
+# A charge's signed strength and half-life in minutes. Neutral is always zero.
+charges:
+  rudeness: {magnitude: -0.72, half_life_minutes: 240}
+  dismissal: {magnitude: -0.72, half_life_minutes: 150}
+  being_ignored: {magnitude: -0.12, half_life_minutes: 20}
+  apology: {magnitude: 0.30, half_life_minutes: 90}
+  thanks: {magnitude: 0.18, half_life_minutes: 70}
+  praise: {magnitude: 0.24, half_life_minutes: 100}
+  affection: {magnitude: 0.28, half_life_minutes: 120}
+  suggestion_accepted: {magnitude: 0.16, half_life_minutes: 70}
+
+# Each repair reduces the remaining magnitude of these negative charge types.
+repairs:
+  apology: {fraction: 0.68, matches: [rudeness, dismissal, being_ignored]}
+  thanks: {fraction: 0.24, matches: [rudeness, dismissal, being_ignored]}
+  suggestion_accepted: {fraction: 0.50, matches: [dismissal, being_ignored]}
+shown_repair_multiplier: 1.3
+# Repeated repairs inside this window get geometrically weaker, including their warmth.
+repair_spam_minutes: 10
+repeat_repair_scale: 0.15
+min_forgiveness_repair: 0.02  # A smaller change only updates mood.
+
+# Only delivered habit suggestions get a timer. An explicit decline is mild.
+ignored_after_minutes: 30
+suggestion_decline_scale: 0.2
+suggestion_history_minutes: 1440  # Retain outcomes for one day to deduplicate late callbacks.
+
+# Fast and slow gains across valence, arousal, and social energy.
+fast_weights: [0.9, 0.12, 0.9]
+slow_weights: [0.55, 0.08, 0.46]
+# Numeric threshold for brief replies, reduced humour, and the quieter Island expression.
+withdrawal_threshold: 0.45
+chatty_cap: 0.20
+humour_multiplier: 0.15
+glow_multiplier: 0.65
+quiet_pose: focused
+quiet_glow: '#FFB347'
+# Wait longer after a stronger charge. Both time values are in minutes.
+quiet_base_minutes: 45
+quiet_extra_minutes: 60
+# Let the current owner turn finish, then give one candidate to Moments when Island is connected.
+forgiveness_delay_seconds: 12
+moment_window_minutes: 10
+forgiveness_urgency: 0.3
+reengage_urgency: 0.1
+forgiveness_line: 'All good. Ready when you are.'
+reengage_line: "I'm here if you need a hand."
+# Stop retaining negligible items after this many half-lives and trim old decisions daily.
+retention_half_lives: 12
+receipt_history_days: 14

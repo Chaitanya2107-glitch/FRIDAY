@@ -9,6 +9,7 @@ from datetime import datetime
 from core.config import config
 from core.logger import logger
 from providers.base_provider import Message
+from services.mind import signature
 
 MAX_WORDS = 30
 
@@ -35,7 +36,7 @@ def plain(raw: dict) -> str:
     """Render literal fallback wording from the supplied facts."""
     r = {k: v for k, v in raw.items() if v not in (None, "", [])}
     kind = r.get("kind")
-    if kind in {"command", "graph_answer"}:
+    if kind in {"command", "graph_answer", "heads_up", "mistake_owned"}:
         return raw["fact"]
     if kind == "task_done":
         return f"Recorded {r['name']} as complete." if raw.get("owner_report") else f"{r['name']} is complete."
@@ -44,7 +45,7 @@ def plain(raw: dict) -> str:
     if kind == "stress_ack":
         return "Understood, Boss. I'll keep it brief."
     if kind == "greeting":
-        return "I'm here, Boss. What are we doing today?"
+        return "What needs doing, Boss?"
     if kind == "thanks":
         return "Anytime, Boss."
     if kind == "goodbye":
@@ -67,7 +68,7 @@ def plain(raw: dict) -> str:
     if kind == "evening_done":
         return "That's everything I wanted to ask, Boss. Thanks."
     if kind == "start":
-        return "Online, Boss. What are we up to this session?"
+        return signature.BOOT
     if kind == "back":
         return "Welcome back, Boss." + (f" You were {r['before_leaving']}." if r.get("before_leaving") else "")
     if kind == "followup":
@@ -105,7 +106,8 @@ def plain(raw: dict) -> str:
         return (f"You've confirmed {r['the_boss_confirmed_it']} that {when} you open {r['program']}, Boss. "
                 "Shall I offer to open it when that happens?")
     if kind == "feeling":
-        return f"Feeling {r['mood']}, Boss: {r['because']}. Today {r['my_day_so_far']}"
+        reason = r.get('because', '').rstrip('.')
+        return f"Feeling {r['mood']}, Boss." + (f' {reason}.' if reason else '')
     doing = f" You've been {r['the_boss_is']} for {r['for_minutes']} minutes." if r.get("the_boss_is") else ""
     return "Checking in, Boss." + doing + " How's it going?"
 
@@ -126,18 +128,19 @@ def render(raw: dict, situation=None, snapshot=None, *, now=None, private=False)
         if now is None and snapshot and snapshot.get("as_of"):
             now = datetime.fromisoformat(snapshot["as_of"])
         now = expression._clock(now)
-        if snapshot is None:
+        live = snapshot is None
+        if live:
             from services.mind.state import snapshot as present
             snapshot = present(now)
         context = snapshot.get("situation") if situation is None else situation
         tone = snapshot.get("emotion", {})
         returned = tone.get("return_at")
-        if kind == "greeting" and tone.get("face") == "waving" and returned is not None and not snapshot.get("quiet"):
-            if line := expression.render({"kind": "back", "return_event": returned}, context, snapshot, now=now):
+        if kind == "greeting" and returned is not None and not snapshot.get("quiet"):
+            if line := expression.render({"kind": "back", "return_event": returned}, context, snapshot, now=now, live=live):
                 return line
         if kind in {"task_done", "exam_soon", "feeling"}:
             raw = {**raw, "fact": plain(raw)}
-        if line := expression.render(raw, context, snapshot, now=now):
+        if line := expression.render(raw, context, snapshot, now=now, live=live):
             return line
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error) as error:
         logger.debug("Local expression unavailable (%s)", type(error).__name__)

@@ -24,10 +24,13 @@ class SignedClient(origin: String, private val id: String, private val key: Requ
     val origin = PairingGrant.origin(origin)
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .callTimeout(java.time.Duration.ofSeconds(40)).readTimeout(java.time.Duration.ofSeconds(38)).build()
+    private val voiceHttp by lazy { http.newBuilder().retryOnConnectionFailure(false).build() }
     fun json(method: String, operation: String, body: JsonObject? = null): SignedReply {
         require(operation.matches(Regex("[a-z/]+")) && !operation.contains("//"))
+        val voice = method == "POST" && operation == "voice"
         val raw = body?.toString()?.toByteArray(Charsets.UTF_8) ?: byteArrayOf()
-        require(raw.size <= 16384) { "Batch exceeds P0 request cap" }
+        val requestLimit = if (voice) 641_024 else 16_384
+        require(raw.size <= requestLimit) { "Request exceeds its byte limit" }
         pace(id) // All clients for this key share P0's 30-request/minute allowance.
         val nonce = Protocol.nonce(); val timestamp = (clock() / 1000).toString()
         val signature = key.sign(Protocol.canonical(method, "/remote/v1/$operation", raw, timestamp, nonce))
@@ -35,13 +38,14 @@ class SignedClient(origin: String, private val id: String, private val key: Requ
             .header("X-Device-Id", id).header("X-Timestamp", timestamp).header("X-Nonce", nonce)
             .header("X-Signature", Protocol.b64(signature)).header("Content-Type", "application/json")
             .method(method, if (method == "GET") null else raw.toRequestBody("application/json".toMediaType())).build()
-        http.newCall(request).execute().use { response ->
+        (if (voice) voiceHttp else http).newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 if (response.code in 400..499) throw RequestRefused(response.code)
                 throw IOException("Laptop unavailable (${response.code})")
             }
             val source = response.body?.source() ?: throw IOException("Empty laptop response")
-            if (source.request(262145)) throw IOException("Oversized laptop response")
+            val responseLimit = if (voice) 1_500_000L else 262_144L
+            if (source.request(responseLimit + 1)) throw IOException("Oversized laptop response")
             return SignedReply(Json.parseToJsonElement(source.readUtf8()).jsonObject, nonce)
         }
     }

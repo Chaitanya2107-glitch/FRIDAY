@@ -22,9 +22,26 @@ class SignalListener : NotificationListenerService() {
         @Volatile var connected = false; private set
         private var instance: SignalListener? = null
         fun refresh() { instance?.let { listener -> listener.handler.post { listener.applyActivePolicy() } } }
+        fun sampleCounts() { instance?.let { listener -> listener.handler.post { listener.recordCounts() } } }
         fun forgetLocal() { instance?.let { listener -> listener.handler.post {
             listener.tracked.clear(); listener.snoozed.edit().clear().apply()
         } } }
+    }
+    private var lastCounts: Map<Int, Int>? = null
+    private fun recordCounts() {
+        val repo = repository
+        if (!connected || !repo.collecting("notification_counts")) { lastCounts = null; return }
+        val notifications = runCatching { activeNotifications }.getOrNull() ?: return
+        val counts = notifications.asSequence().map { it.packageName }.filter { it != packageName }
+            .groupingBy { pkg ->
+                runCatching { packageManager.getApplicationInfo(pkg, 0).category }
+                    .getOrDefault(-1).takeIf { it in -1..8 } ?: -1
+            }.eachCount()
+        if (counts == lastCounts) return
+        lastCounts = counts
+        repo.record("notification_counts") { buildJsonObject {
+            put("counts", buildJsonObject { counts.forEach { (category, count) -> put(category.toString(), count) } })
+        } }
     }
     override fun onListenerConnected() { connected = true; instance = this; media() }
     override fun onListenerDisconnected() { connected = false; repository.presence.disconnect(); super.onListenerDisconnected() }

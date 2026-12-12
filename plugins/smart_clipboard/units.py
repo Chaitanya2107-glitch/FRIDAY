@@ -37,8 +37,8 @@ class Units:
     def __init__(self):
         self.pint = None
         if installed('pint'):
-            import pint
-            self.pint = pint.UnitRegistry()
+            from services.science.units import registry
+            self.pint = registry()
 
     def parse(self, text):
         match = PATTERN.fullmatch(text.strip())
@@ -56,7 +56,11 @@ class Units:
             if TABLE[source][0] != TABLE[target][0]:
                 raise ValueError('Incompatible units.')
         elif self.pint:
-            self.pint.Quantity(value, source).to(target)
+            from pint import PintError
+            try:
+                self.pint.Quantity(value, source).to(target)
+            except PintError as error:
+                raise ValueError('Unknown or incompatible units.') from error
         else:
             raise ValueError('Unknown unit.')
         if not math.isfinite(value) or abs(value) > 1e30:
@@ -65,7 +69,7 @@ class Units:
 
     def detect(self, text):
         try:
-            self.parse(text)
+            self._conversion(text) if self.pint else self.parse(text)
             return .98
         except Exception:
             return 0.0
@@ -82,3 +86,28 @@ class Units:
         else:
             result = value * TABLE[source][1] / TABLE[target][1]
         return f'{result:.10g} {target}'
+
+    def _conversion(self, text):
+        try:
+            value, source, target = self.parse(text)
+            return f'{value:.16g} {source} to {target}'
+        except ValueError:
+            from services.science.units import convert_to, quantity
+
+            source, *output = re.split(r'\s+(?:to|in)\s+', text.strip(), maxsplit=1, flags=re.I)
+            if len(text) > 160 or not re.fullmatch(
+                    r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d{1,2})?\s*[A-Za-zµμΩ°][^\n]*', source):
+                raise ValueError('Not a unit quantity.') from None
+            value = quantity(source)
+            if value.dimensionless and str(value.units) == 'dimensionless' or abs(value.magnitude) > 1e30:
+                raise ValueError('Give a quantity with a unit.')
+            target = output[0] if output else f'{value.to_base_units().units:~}'
+            convert_to(value, target)
+            return f'{source} to {target}'
+
+    def calculate(self, text):
+        if not self.pint:
+            return self.convert(text)
+        from services.computation.engine import calculate
+
+        return calculate('convert ' + self._conversion(text), science=True)

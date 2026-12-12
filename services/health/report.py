@@ -1,7 +1,7 @@
 """Local status reports and model-free, owner-budgeted recovery notices."""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -14,10 +14,13 @@ from services import settings_store
 from services.automation.command_words import normalize_command
 from services.automation.results import ActionResult
 from services.health.watchdog import LABELS, watchdog
+from services.mind import signature
 
 _TITLE = 'F.R.I.D.A.Y'
 _CLOCK = re.compile(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]')
 _BACKUP_SUFFIXES = {'.zip', '.7z', '.bak', '.sqlite', '.db'}
+REPORT_COMMANDS = {'status', 'sitrep', 'report', 'status report'}
+PRIVATE_MEMORY = 'Read the local status report privately.'
 
 
 def _path():
@@ -81,13 +84,9 @@ def _folder_bytes(root):
     return total
 
 
-def build():
+def _systems(rows):
     from providers.failover import model_state
 
-    rows = watchdog.snapshot()
-    ran = [LABELS[name] for name, row in rows.items() if row['last_heartbeat'] is not None]
-    failures = [f"{LABELS[name]} ({row['failures']}, {row['state']})"
-                for name, row in rows.items() if row['failures']]
     model = model_state()
     root = config.MEMORY_DIR.resolve()
     try:
@@ -104,30 +103,85 @@ def build():
         backup_text = backup or 'no recorded backup'
     except OSError:
         backup_text = 'unavailable'
-    lines = [
-        'Status report.',
-        'Ran this session: ' + (', '.join(ran) or 'waiting for subsystem heartbeats') + '.',
-        'Failures this session: ' + (', '.join(failures) or 'none recorded') + '.',
-        ('Model: on (' + model['status'].replace('_', ' ') + ').') if model['enabled'] else 'Model: off.',
-        f'Disk: {disk_text}. Memory folder: {memory_text}. Last backup: {backup_text}.',
-    ]
+    failures = sum(row['failures'] for row in rows.values())
+    text = f'Failures this session: {failures}. '
+    text += ('Model: on (' + signature.compact(model['status'].replace('_', ' '), 4) + ').' if model['enabled'] else
+             'Model: off.')
+    text += f' Disk: {disk_text}. Memory folder: {memory_text}. Last backup: {backup_text}.'
     contact = rows['phone']['handset_heartbeat']
     if contact is not None:
         when = datetime.fromtimestamp(contact).strftime('%Y-%m-%d %H:%M')
-        lines.append(f'Last paired handset contact this session: {when}.')
-    return '\n'.join(lines)
+        text += f' Handset last seen {when}.'
+    return text
+
+
+def _due(now, present):
+    from services import briefing_runtime
+
+    candidates = []
+    for row in (present.get('due_next'), briefing_runtime.next_due(now)):
+        if not row:
+            continue
+        try:
+            due = datetime.fromisoformat(row['due'])
+            title = row['title']
+            if isinstance(title, str) and title.strip():
+                candidates.append((due.timestamp(), due, title, 'T' in row['due']))
+        except (KeyError, ValueError, TypeError):
+            continue
+    if not candidates:
+        return None
+    _, due, title, has_time = min(candidates, key=lambda item: item[0])
+    day = ('today' if due.date() == now.date() else 'tomorrow' if due.date() == now.date() + timedelta(days=1)
+           else due.strftime('%d %b'))
+    when = f'{day} at {due:%H:%M}' if has_time else day
+    return f'{signature.compact(title, 12)} {when}'
+
+
+def build(now=None):
+    from services.mind import state
+
+    now = now or datetime.now()
+    rows = watchdog.snapshot()
+    ready = [LABELS[name] for name, row in rows.items() if row['state'] == 'ready']
+    attention_needed = [LABELS[name] for name, row in rows.items() if row['state'] in {'failed', 'recovering'}]
+    try:
+        present = state.snapshot(now, fresh=True)
+    except (OSError, ValueError, TypeError, RuntimeError) as error:
+        logger.debug('Status context unavailable (%s)', type(error).__name__)
+        present = {}
+    due = _due(now, present)
+    attention = {'laptop': 'at the laptop', 'phone': 'on the phone', 'both': 'across laptop and phone',
+                 'away': 'away from the laptop'}
+    place = attention.get(present.get('attention', {}).get('attention'), 'unknown')
+    where = f'Attention appears to be {place}.' if place != 'unknown' else 'Attention is unclear.'
+    due_line = f'Due next: {due}.' if due else 'No upcoming item is recorded.'
+    running = ', '.join(ready) or 'waiting for subsystem heartbeats'
+    if scene := present.get('scene'):
+        running += f'. Scene: {signature.compact(scene, 6)}'
+    elif (mode := present.get('live', {}).get('mode_name')) and mode != 'normal':
+        running += f'. Mode: {signature.compact(mode, 6)}'
+    if present.get('focus'):
+        running += '. Focus is active'
+    if attention_needed:
+        headline = f'{attention_needed[0]} needs attention, {signature.ADDRESS}.'
+        next_step = 'Say show recent events to inspect the failure.'
+    else:
+        headline = f'Systems steady, {signature.ADDRESS}.' if ready else f'Systems coming online, {signature.ADDRESS}.'
+        next_step = 'Start with the next due item.' if due else 'Say morning brief to see the schedule.'
+    return signature.report(headline, [f'{due_line} {where}', f'Running: {running}. {_systems(rows)}'], next_step)
 
 
 async def handle(message, *, remote=False):
     text = normalize_command(message).casefold()
     match = re.fullmatch(r'(?:set )?daily status report (?:for|at) (.+)', text)
     disable = text == 'turn off daily status report'
-    if text != 'status report' and match is None and not disable:
+    if text not in REPORT_COMMANDS and match is None and not disable:
         return None
     if remote:
         return ActionResult(False, 'Status reports are available at the laptop.', repeatable=False)
-    if text == 'status report':
-        return ActionResult(True, await asyncio.to_thread(build), repeatable=False)
+    if text in REPORT_COMMANDS:
+        return ActionResult(True, await asyncio.to_thread(build), memory_message=PRIVATE_MEMORY, repeatable=False)
     try:
         value = await asyncio.to_thread(set_report_time, match[1] if match else '')
     except (OSError, ValueError) as error:
@@ -165,7 +219,7 @@ async def tick(now=None):
     scheduled = _scheduled_time(settings)
     day = now.date().isoformat()
     if scheduled and now.strftime('%H:%M') >= scheduled and settings.get('last_report_day') != day:
-        text = await asyncio.to_thread(build)
+        text = await asyncio.to_thread(build, now)
         if await asyncio.to_thread(_send, text, now):
             await asyncio.to_thread(_finish_daily, day)
 

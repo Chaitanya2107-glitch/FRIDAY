@@ -11,7 +11,10 @@ venv/
 
 # Runtime files
 /logs/
-/memory/
+/memory/*
+!/memory/mind/
+/memory/mind/*
+!/memory/mind/signature.json
 
 # Codex local configuration
 .codex/
@@ -49,6 +52,9 @@ tasks/*
 !tasks/ordinary-followups-live-fixtures.json
 # College Schedules originals (saved only after explicit Confirm)
 /memory/college/uploads/
+/docs/work_orders/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].md
 
 # Ruflo local secrets and runtime data
 .claude-flow/sessions/
+
+graphify-out/

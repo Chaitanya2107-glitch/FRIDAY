@@ -1,0 +1,295 @@
+velocity:
+  name: Velocity under constant acceleration
+  expression: velocity = initial_velocity + acceleration*time
+  variables:
+    velocity: {unit: m/s, meaning: final signed velocity}
+    initial_velocity: {unit: m/s, meaning: initial signed velocity}
+    acceleration: {unit: m/s^2, meaning: signed acceleration}
+    time: {unit: s, meaning: elapsed time, min: 0}
+  conditions: One-dimensional motion with constant acceleration.
+position:
+  name: Displacement under constant acceleration
+  expression: displacement = initial_velocity*time + acceleration*time^2/2
+  variables:
+    displacement: {unit: m, meaning: signed displacement}
+    initial_velocity: {unit: m/s, meaning: initial signed velocity}
+    acceleration: {unit: m/s^2, meaning: signed acceleration}
+    time: {unit: s, meaning: elapsed time, min: 0}
+  conditions: One-dimensional motion with constant acceleration.
+velocity_squared:
+  name: Constant-acceleration relation without time
+  expression: velocity^2 = initial_velocity^2 + 2*acceleration*displacement
+  variables:
+    velocity: {unit: m/s, meaning: final signed velocity}
+    initial_velocity: {unit: m/s, meaning: initial signed velocity}
+    acceleration: {unit: m/s^2, meaning: signed acceleration}
+    displacement: {unit: m, meaning: signed displacement}
+  conditions: One-dimensional motion with constant acceleration. The formula alone may leave the velocity sign ambiguous.
+projectile:
+  name: Level projectile range
+  expression: range = speed^2*sin(2*angle)/gravity
+  variables:
+    range: {unit: m, meaning: horizontal range, min: 0}
+    speed: {unit: m/s, meaning: launch speed, min: 0}
+    angle: {unit: rad, input_unit: deg, meaning: angle above horizontal, min: 0, max: pi/2}
+    gravity: {unit: m/s^2, meaning: gravitational acceleration, default: 9.80665, positive: true}
+  conditions: No air resistance. Launch and landing at the same height in constant gravity.
+projectile_height:
+  name: Projectile peak height above launch
+  expression: height = speed^2*sin(angle)^2/(2*gravity)
+  variables:
+    height: {unit: m, meaning: peak height above launch, min: 0}
+    speed: {unit: m/s, meaning: launch speed, min: 0}
+    angle: {unit: rad, input_unit: deg, meaning: angle above horizontal, min: 0, max: pi/2}
+    gravity: {unit: m/s^2, meaning: gravitational acceleration, default: 9.80665, positive: true}
+  conditions: Constant gravity with negligible air resistance.
+projectile_time:
+  name: Level projectile time of flight
+  expression: time = 2*speed*sin(angle)/gravity
+  variables:
+    time: {unit: s, meaning: flight duration, min: 0}
+    speed: {unit: m/s, meaning: launch speed, min: 0}
+    angle: {unit: rad, input_unit: deg, meaning: angle above horizontal, min: 0, max: pi/2}
+    gravity: {unit: m/s^2, meaning: gravitational acceleration, default: 9.80665, positive: true}
+  conditions: Launch and landing at the same height, with constant gravity and negligible air resistance.
+pendulum:
+  name: Small-angle pendulum period
+  expression: period = 2*pi*sqrt(length/gravity)
+  variables:
+    period: {unit: s, meaning: oscillation period, positive: true}
+    length: {unit: m, meaning: pivot to bob length, positive: true}
+    gravity: {unit: m/s^2, meaning: gravitational acceleration, default: 9.80665, positive: true}
+  conditions: A point bob on a massless string, small angle and negligible damping.
+rc_time_constant:
+  name: RC time constant
+  expression: time = resistance*capacitance
+  variables:
+    time: {unit: s, meaning: time constant, positive: true}
+    resistance: {unit: ohm, meaning: series resistance, positive: true}
+    capacitance: {unit: F, meaning: capacitance, positive: true}
+  conditions: A single ideal resistor and capacitor connected in series.
+capacitor_charge:
+  name: Capacitor charge at a fixed voltage
+  expression: charge = capacitance*voltage
+  variables:
+    charge: {unit: coulomb, meaning: charge on the positive plate, min: 0}
+    capacitance: {unit: F, meaning: capacitance, positive: true}
+    voltage: {unit: V, meaning: voltage across the capacitor, min: 0}
+  conditions: Ideal capacitor with a constant capacitance.
+orbit_period:
+  name: Circular orbit period
+  expression: period = 2*pi*sqrt(radius^3/gravitational_parameter)
+  variables:
+    period: {unit: s, meaning: orbital period, positive: true}
+    radius: {unit: m, meaning: radius measured from the central body, positive: true}
+    gravitational_parameter: {unit: m^3/s^2, meaning: standard gravitational parameter, default: 3.986004418e14, positive: true}
+  conditions: Circular Keplerian orbit around a spherical central mass. The default gravitational parameter is Earth's.
+force:
+  name: Newton's second law
+  expression: force = mass*acceleration
+  variables:
+    force: {unit: N, meaning: signed net force}
+    mass: {unit: kg, meaning: inertial mass, positive: true}
+    acceleration: {unit: m/s^2, meaning: signed acceleration}
+  conditions: An inertial reference frame with constant mass. Each quantity is one vector component where applicable.
+third_law:
+  name: Newton's third law
+  expression: reaction_force = -action_force
+  variables:
+    reaction_force: {unit: N, meaning: signed force on the first body}
+    action_force: {unit: N, meaning: signed force on the second body}
+  conditions: The two forces act on different bodies along the same axis for a single interaction.
+work:
+  name: Work by a constant force
+  expression: work = force*displacement*cos(angle)
+  variables:
+    work: {unit: J, meaning: work done}
+    force: {unit: N, meaning: force magnitude, min: 0}
+    displacement: {unit: m, meaning: displacement magnitude, min: 0}
+    angle: {unit: rad, meaning: angle between force and displacement, min: 0, max: pi}
+  conditions: Force is constant along a straight displacement.
+kinetic:
+  name: Translational kinetic energy
+  expression: energy = mass*speed^2/2
+  variables:
+    energy: {unit: J, meaning: kinetic energy, min: 0}
+    mass: {unit: kg, meaning: object mass, positive: true}
+    speed: {unit: m/s, meaning: object speed, min: 0}
+  conditions: Nonrelativistic translational motion.
+potential:
+  name: Potential energy near a surface
+  expression: energy = mass*gravity*height
+  variables:
+    energy: {unit: J, meaning: change in potential energy}
+    mass: {unit: kg, meaning: object mass, positive: true}
+    gravity: {unit: m/s^2, meaning: gravitational acceleration, default: 9.80665, positive: true}
+    height: {unit: m, meaning: signed height above the chosen zero}
+  conditions: Gravitational acceleration is effectively constant over the height change.
+momentum:
+  name: Linear momentum
+  expression: momentum = mass*velocity
+  variables:
+    momentum: {unit: kg*m/s, meaning: signed linear momentum}
+    mass: {unit: kg, meaning: object mass, positive: true}
+    velocity: {unit: m/s, meaning: signed velocity}
+  conditions: One component of nonrelativistic linear momentum.
+impulse:
+  name: Impulse from average force
+  expression: impulse = force*time
+  variables:
+    impulse: {unit: N*s, meaning: change in momentum}
+    force: {unit: N, meaning: signed average net force}
+    time: {unit: s, meaning: elapsed time, positive: true}
+  conditions: Signed components along a fixed axis. Force is its time average over the interval.
+circular:
+  name: Centripetal acceleration
+  expression: acceleration = speed^2/radius
+  variables:
+    acceleration: {unit: m/s^2, meaning: inward acceleration magnitude, min: 0}
+    speed: {unit: m/s, meaning: tangential speed, min: 0}
+    radius: {unit: m, meaning: orbit radius, positive: true}
+  conditions: Instantaneous radial component of acceleration for a circular path.
+angular_speed:
+  name: Tangential speed on a circle
+  expression: speed = angular_speed*radius
+  variables:
+    speed: {unit: m/s, meaning: tangential speed, min: 0}
+    angular_speed: {unit: rad/s, meaning: angular speed magnitude, min: 0}
+    radius: {unit: m, meaning: distance from rotation axis, positive: true}
+  conditions: Point moving on a circle or rotating with a rigid body.
+gravitation:
+  name: Newtonian gravitational force
+  expression: force = gravitational_constant*mass1*mass2/distance^2
+  variables:
+    force: {unit: N, meaning: force magnitude, positive: true}
+    mass1: {unit: kg, meaning: first mass, positive: true}
+    mass2: {unit: kg, meaning: second mass, positive: true}
+    distance: {unit: m, meaning: separation of the centers, positive: true}
+    gravitational_constant: {unit: N*m^2/kg^2, meaning: Newtonian gravitational constant, default: 6.67430e-11, positive: true}
+  conditions: Point masses or two nonoverlapping spherically symmetric bodies.
+spring:
+  name: Hooke's law
+  expression: force = -stiffness*displacement
+  variables:
+    force: {unit: N, meaning: signed restoring force}
+    stiffness: {unit: N/m, meaning: spring constant, positive: true}
+    displacement: {unit: m, meaning: signed distance from equilibrium}
+  conditions: Linear elastic range of an ideal spring.
+harmonic:
+  name: Mass-spring oscillation period
+  expression: period = 2*pi*sqrt(mass/stiffness)
+  variables:
+    period: {unit: s, meaning: oscillation period, positive: true}
+    mass: {unit: kg, meaning: oscillating mass, positive: true}
+    stiffness: {unit: N/m, meaning: spring constant, positive: true}
+  conditions: Ideal linear spring with negligible damping.
+wave:
+  name: Wave phase speed
+  expression: speed = frequency*wavelength
+  variables:
+    speed: {unit: m/s, meaning: phase speed, positive: true}
+    frequency: {unit: Hz, meaning: wave frequency, positive: true}
+    wavelength: {unit: m, meaning: wavelength, positive: true}
+  conditions: Single frequency in a uniform medium. Use the phase speed for this frequency in a dispersive medium.
+period:
+  name: Period and frequency
+  expression: period = 1/frequency
+  variables:
+    period: {unit: s, meaning: interval between cycles, positive: true}
+    frequency: {unit: Hz, meaning: cycles per second, positive: true}
+  conditions: Periodic motion.
+lens:
+  name: Thin lens equation
+  expression: 1/focal_length = 1/object_distance + 1/image_distance
+  variables:
+    focal_length: {unit: m, meaning: signed focal length, nonzero: true}
+    object_distance: {unit: m, meaning: signed object distance, nonzero: true}
+    image_distance: {unit: m, meaning: signed image distance, nonzero: true}
+  conditions: Thin lens and paraxial rays. Real objects and real images have positive distances under the real-is-positive convention.
+refraction:
+  name: Snell's law
+  expression: index1*sin(angle1) = index2*sin(angle2)
+  variables:
+    index1: {unit: dimensionless, meaning: incident refractive index, positive: true}
+    index2: {unit: dimensionless, meaning: transmitted refractive index, positive: true}
+    angle1: {unit: rad, meaning: incident angle to the normal, min: 0, max: pi/2}
+    angle2: {unit: rad, meaning: transmitted angle to the normal, min: 0, max: pi/2}
+  conditions: Plane interface between uniform isotropic media. A transmitted ray may be absent for total internal reflection.
+gas:
+  name: Ideal gas law
+  expression: pressure*volume = moles*gas_constant*temperature
+  variables:
+    pressure: {unit: Pa, meaning: absolute pressure, min: 0}
+    volume: {unit: m^3, meaning: gas volume, positive: true}
+    moles: {unit: mol, meaning: amount of gas, min: 0}
+    gas_constant: {unit: J/(mol*K), meaning: molar gas constant, default: 8.31446261815324, positive: true}
+    temperature: {unit: K, meaning: absolute temperature, positive: true}
+  conditions: Ideal gas at equilibrium. Volume in m^3 and absolute temperature in K in the formula.
+heating:
+  name: Sensible heat
+  expression: heat = mass*specific_heat*temperature_change
+  variables:
+    heat: {unit: J, meaning: thermal energy transferred into the system}
+    mass: {unit: kg, meaning: heated mass, positive: true}
+    specific_heat: {unit: J/(kg*K), meaning: specific heat capacity, positive: true}
+    temperature_change: {unit: delta_degC, meaning: signed temperature difference}
+  conditions: Constant specific heat and no phase change. Use a temperature difference such as delta_degC.
+first_law:
+  name: First law of thermodynamics
+  expression: internal_energy_change = heat - work
+  variables:
+    internal_energy_change: {unit: J, meaning: change in internal energy}
+    heat: {unit: J, meaning: heat added to the system}
+    work: {unit: J, meaning: work done by the system}
+  conditions: Closed system with negligible changes in macroscopic kinetic and potential energy.
+ohm:
+  name: Ohm's law
+  expression: voltage = current*resistance
+  variables:
+    voltage: {unit: V, meaning: signed potential difference}
+    current: {unit: A, meaning: signed current}
+    resistance: {unit: ohm, meaning: resistance, positive: true}
+  conditions: Ideal ohmic element with constant resistance.
+power:
+  name: Electrical power
+  expression: power = voltage*current
+  variables:
+    power: {unit: W, meaning: signed electric power}
+    voltage: {unit: V, meaning: signed potential difference}
+    current: {unit: A, meaning: signed current}
+  conditions: DC or instantaneous power using the passive sign convention.
+series_resistance:
+  name: Two resistors in series
+  expression: resistance = resistance1 + resistance2
+  variables:
+    resistance: {unit: ohm, meaning: equivalent resistance, positive: true}
+    resistance1: {unit: ohm, meaning: first resistance, positive: true}
+    resistance2: {unit: ohm, meaning: second resistance, positive: true}
+  conditions: Two ideal resistors with the same current passing through both.
+parallel_resistance:
+  name: Two resistors in parallel
+  expression: 1/resistance = 1/resistance1 + 1/resistance2
+  variables:
+    resistance: {unit: ohm, meaning: equivalent resistance, positive: true}
+    resistance1: {unit: ohm, meaning: first resistance, positive: true}
+    resistance2: {unit: ohm, meaning: second resistance, positive: true}
+  conditions: Two ideal resistors connected across the same potential difference.
+magnetic_force:
+  name: Magnetic force on a moving charge
+  expression: force = charge*speed*field*sin(angle)
+  variables:
+    force: {unit: N, meaning: magnetic force magnitude, min: 0}
+    charge: {unit: C, meaning: electric charge magnitude, min: 0}
+    speed: {unit: m/s, meaning: particle speed, min: 0}
+    field: {unit: T, meaning: magnetic field magnitude, min: 0}
+    angle: {unit: rad, meaning: angle between velocity and field, min: 0, max: pi}
+  conditions: Magnetic component of the Lorentz force. Charge is its absolute magnitude.
+magnetic_wire:
+  name: Magnetic field around a straight wire
+  expression: field = permeability*current/(2*pi*distance)
+  variables:
+    field: {unit: T, meaning: magnetic field magnitude, min: 0}
+    current: {unit: A, meaning: steady current magnitude, min: 0}
+    distance: {unit: m, meaning: radial distance from the wire, positive: true}
+    permeability: {unit: T*m/A, meaning: medium permeability, default: 1.25663706127e-6, positive: true}
+  conditions: Long straight wire in a uniform medium. Default permeability is approximately that of vacuum.

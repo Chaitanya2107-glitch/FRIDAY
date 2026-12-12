@@ -10,6 +10,7 @@ It starts from the tray, Ctrl+Alt+C, or by saying / typing "let's talk"; it ends
 import re
 
 from services.automation.command_words import normalize_command, rephrase_command
+from services.mind.signature import VOICE
 
 _START = re.compile(r"^(?:(?:hey |ok(?:ay)? )?friday,? )?(?:let'?s (?:talk|chat|have a (?:chat|conversation))"
                     r"|(?:start |turn on |enable )?conversation mode(?: on)?|talk to me|can we talk)$", re.I)
@@ -17,7 +18,7 @@ _END = re.compile(r"^(?:(?:ok(?:ay)?,? )?(?:bye|goodbye|bye bye|see you|see ya|l
                   r"(?:,? friday)?|that'?s all(?: for now)?|that'?ll be all|we'?re done|i'?m done|stop talking"
                   r"|end (?:the )?conversation|(?:stop |end |exit |turn off )conversation mode|conversation mode off)$", re.I)
 
-START_REPLY = "I'm all ears, Boss."
+START_REPLY = VOICE['conversation_start']
 END_REPLY = "Talk later, Boss."
 
 

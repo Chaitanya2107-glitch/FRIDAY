@@ -1,6 +1,7 @@
 """Local extractive memory: inferred connections, immutable dated owner sources."""
 import json
 from contextlib import contextmanager
+from datetime import date, datetime, time, timedelta
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -111,7 +112,7 @@ class Consolidation:
 
     def save(self, db, values, now, known):
         if not values:
-            return
+            return 0, 0, 0
         if not config.COGNITION_ENABLED:
             raise ValueError('Cognition was disabled')
         from services.mind.brain_memory import BrainMemory
@@ -121,6 +122,7 @@ class Consolidation:
             db.execute('BEGIN IMMEDIATE')
         BrainMemory.schema(db)
         self.validate(values, known)
+        created = 0
         for value in values:
             refs = sorted(value.evidence)
             for ref in refs:
@@ -151,14 +153,19 @@ class Consolidation:
                     db.execute('UPDATE memory_threads SET retired=1 WHERE id=?', (row['id'],))
             db.execute('INSERT INTO memory_threads(signature,subject,refs,noted) VALUES(?,?,?,?)',
                        (signature, redact(value.subject.strip()), json.dumps(refs), now.isoformat()))
-        db.execute('DELETE FROM memory_threads WHERE id NOT IN (SELECT id FROM memory_threads ORDER BY id DESC LIMIT 100)')
-        self._prune(db)
+            created += 1
+        removed = db.execute(
+            'DELETE FROM memory_threads WHERE id NOT IN (SELECT id FROM memory_threads ORDER BY id DESC LIMIT 100)'
+        ).rowcount
+        orphans, evicted = self._prune(db)
         logger.debug('Memory consolidation accepted %s extractive thread proposals', len(values))
+        return created, orphans, removed + evicted
 
     @staticmethod
     def _prune(db):
         threads = list(db.execute('SELECT id,refs FROM memory_threads ORDER BY id'))
         links = {r[0]: json.loads(r[1]) for r in db.execute('SELECT ref,corrections FROM consolidated_sources')}
+        evicted = 0
         while True:
             needed = {ref for row in threads for ref in json.loads(row['refs'])}
             pending = list(needed)
@@ -170,10 +177,12 @@ class Consolidation:
             if len(needed) <= 800:
                 break
             # Bound provenance too; evict an entire oldest thread rather than break its correction links.
-            db.execute('DELETE FROM memory_threads WHERE id=?', (threads.pop(0)['id'],))
+            evicted += db.execute('DELETE FROM memory_threads WHERE id=?', (threads.pop(0)['id'],)).rowcount
+        removed = 0
         for row in db.execute('SELECT ref FROM consolidated_sources').fetchall():
             if row[0] not in needed:
-                db.execute('DELETE FROM consolidated_sources WHERE ref=?', (row[0],))
+                removed += db.execute('DELETE FROM consolidated_sources WHERE ref=?', (row[0],)).rowcount
+        return removed, evicted
 
     @classmethod
     def correct(cls, db, old_ref, new_ref, source, subject):
@@ -222,13 +231,15 @@ class Consolidation:
         return {'active': counts.get(False, 0), 'retired': counts.get(True, 0), 'sources': sources,
                 'thread_limit': 100, 'method': 'locally reviewed extractive grouping'}
 
-    def nightly(self, now):
+    def nightly(self, now: datetime, *, day: date | None = None) -> tuple[int, int, int]:
         """Group distinct answers to the same recorded question; preserve original excerpts."""
         if not config.COGNITION_ENABLED:
-            return
+            return 0, 0, 0
         from services.mind.brain_memory import BrainMemory
         from services.mind.dialogue import Dialogue
 
+        source_day = day if day is not None else now.date()
+        cutoff = now if day is None else datetime.combine(day + timedelta(days=1), time.min, tzinfo=now.tzinfo) - timedelta(microseconds=1)
         with self._db() as db:
             if not db.in_transaction:
                 db.execute('BEGIN IMMEDIATE')
@@ -237,7 +248,7 @@ class Consolidation:
             used = {ref for row in db.execute('SELECT refs FROM memory_threads WHERE retired=0') for ref in json.loads(row[0])}
             rows = db.execute("SELECT * FROM owner_episodes WHERE channel IN ('chat','voice') AND question!='' "
                               "AND recall_withheld=0 AND noted<=? ORDER BY noted DESC,id DESC LIMIT 100",
-                              (now.isoformat(),))
+                              (cutoff.isoformat(),))
             groups, known = {}, {}
             for row in rows:
                 ref = f"owner_episode:{row['id']}"
@@ -250,10 +261,8 @@ class Consolidation:
                     known[ref] = {**BrainMemory._episode(row), 'question': row['question'][:500], 'text': row['text'][:1200]}
             threads = [MemoryThread(subject=known[next(iter(group.values()))]['question'].strip(), evidence=list(group.values()))
                        for group in groups.values() if len(group) >= 2 and
-                       known[next(iter(group.values()))]['noted'][:10] == now.date().isoformat()][:3]
-            self.save(db, threads, now, known)
-            if not threads:
-                self._prune(db)
+                       known[next(iter(group.values()))]['noted'][:10] == source_day.isoformat()][:3]
+            return self.save(db, threads, now, known) if threads else (0, *self._prune(db))
 
 
 consolidation = Consolidation(cognition)

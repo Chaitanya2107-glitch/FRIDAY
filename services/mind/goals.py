@@ -112,8 +112,11 @@ def _describe(row, result):
     definition = row['definition']
     text = f"Goal {row['id']} — {definition['title']}: "
     from services.mind.graph_sources import goal_connections
+    from services.study.commands import coaching_hint
     names = goal_connections(row['id'])
     linked = ' Connected to ' + ', '.join(names) + '.' if names else ''
+    if hint := coaching_hint(definition, datetime.now()):
+        linked += ' ' + hint
     if result['unavailable']:
         return text + 'measurement unavailable. No zero or completion was inferred. Confirm another source or a manual source to log progress.' + linked
     noun = 'logged' if definition['source']['kind'] == 'manual' else 'recorded'

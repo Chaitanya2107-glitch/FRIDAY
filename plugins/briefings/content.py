@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import random
 
+from services.mind import signature
+
 from . import weather
 
 
@@ -41,6 +43,12 @@ class Builder:
         return self.line('tomorrow_class' if tomorrow else 'classes', subject=first.subject,
             time=first.start.strftime('%H:%M'), faculty=f' with {first.faculty}' if first.faculty else '',
             room=f' in {first.room}' if first.room else '', count=len(rows), class_word='class' if len(rows) == 1 else 'classes')
+
+    def next_due(self, now):
+        rows = self.source('schedule', 'due_items', 2) or ()
+        first = min((row for row in rows if row.due_at and row.due_at.timestamp() >= now.timestamp()),
+                    key=lambda row: row.due_at.timestamp(), default=None)
+        return dict(title=first.title, due=first.due_at.isoformat()) if first else None
 
     @staticmethod
     def listed(rows):
@@ -138,7 +146,7 @@ class Builder:
         greeting = 'Good morning' if now.hour < 12 else 'Good afternoon' if now.hour < 17 else 'Good evening'
         name = clean(self.api.settings.get('user_name', ''), 60)
         honorific = clean(self.api.settings.get('honorific', ''), 40)
-        address = ', ' + ' '.join(v for v in [honorific, name] if v) if name or honorific else ''
+        address = ', ' + (' '.join(v for v in [honorific, name] if v) or signature.ADDRESS)
         first = clean(opener.format(greeting=greeting, address=address), 550)
         outside = weather.fetch(self.api.settings)
         if morning:
@@ -156,5 +164,8 @@ class Builder:
         return '\n'.join(part for part in parts if part)[:3900], opener
 
     def tomorrow_summary(self):
-        parts = [self.classes(self.now().date()+timedelta(days=1), tomorrow=True), self.due(morning=False)]
+        parts = [self.tomorrow_first_class(), self.due(morning=False)]
         return '\n'.join(part for part in parts if part) or 'Nothing is recorded for tomorrow yet.'
+
+    def tomorrow_first_class(self):
+        return self.classes(self.now().date()+timedelta(days=1), tomorrow=True)
